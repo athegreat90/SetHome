@@ -3,6 +3,7 @@ plugins {
     id 'maven-publish'
     id 'net.neoforged.moddev' version '2.0.150'
     id 'idea'
+    id 'jacoco'
     // Pinned to match the Kotlin version bundled by kotlinlangforge_version in gradle.properties
     // (KotlinLangForge 2.20.2-k2.5.0-3.1+neoforge bundles Kotlin 2.5.0) - the plugins {} block only accepts
     // literal version strings, so this can't reference that property directly; keep the two in sync by hand.
@@ -68,6 +69,13 @@ dependencies {
     // packaged mod jar (only jarJar-wrapped dependencies get embedded), while ModDevGradle still picks it up
     // as an installed mod for runClient/runServer/runGameTestServer dev runs.
     implementation("dev.nyon:KotlinLangForge:${kotlinlangforge_version}")
+
+    // Test-only: never reaches the packaged jar (only jarJar-wrapped dependencies are embedded).
+    testImplementation platform('org.junit:junit-bom:6.1.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    // Only to stand in for the FancyModLoader ModContainer when loading the real config spec in tests.
+    testImplementation 'org.mockito:mockito-core:5.25.0'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 base {
@@ -119,6 +127,12 @@ neoForge {
             sourceSet(sourceSets.main)
         }
     }
+
+    // Puts the Minecraft/NeoForge classes on the test classpath so the real config spec can be exercised.
+    unitTest {
+        enable()
+        testedMod = mods.getByName(mod_id)
+    }
 }
 
 configurations {
@@ -160,6 +174,22 @@ publishing {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    // Mockito's inline mock maker self-attaches its agent; Byte Buddy needs the flag for the Java 25 class format.
+    jvmArgs '-XX:+EnableDynamicAgentLoading', '-Dnet.bytebuddy.experimental=true'
+    finalizedBy tasks.named('jacocoTestReport')
+}
+
+// The XML report is what SonarQube imports (sonar.coverage.jacoco.xmlReportPaths).
+tasks.named('jacocoTestReport') {
+    dependsOn tasks.named('test')
+    reports {
+        xml.required = true
+        html.required = false
+    }
 }
 
 idea {
