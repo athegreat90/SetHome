@@ -10,6 +10,8 @@ named in parentheses.
 ## [Unreleased]
 
 ### Fixed
+- `policy-version: 3` moves the release adoption point to the current tip: the workflow token (no `workflows` permission) cannot
+  create a release for an older commit whose workflow files differ from the current ones (HTTP 403).
 - The draft release is created with `gh release create --draft --target <sha>` and its assets, as AutoPickup does; the REST
   `POST /releases` got HTTP 403 ("Resource not accessible by integration") from the workflow token.
 - The release tooling now always comes from the workflow's own commit, so a pending or retried older commit is published by

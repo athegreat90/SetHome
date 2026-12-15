@@ -18,7 +18,7 @@ ARTIFACT = "sethome"
 POLICY_MARKER = ".github/release-policy"
 # The marker must carry this line: bumping it starts a new adoption point, so commits written for an older release
 # model (whose scripts cannot publish under the current workflows) are never released retroactively.
-POLICY_LINE = "policy-version: 2"
+POLICY_LINE = "policy-version: 3"
 RUNTIME_PATHS = ("src", "build.gradle", "settings.gradle", "gradle.properties", "gradle")
 STABLE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 

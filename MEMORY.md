@@ -588,3 +588,12 @@ credentials are confirmed only by the green `sonar / analyze` job on the stuck 3
   removed (the tag exists already or GitHub creates it at `--target`); `FakeGitHub.publish` tags the target to mirror that.
 - Still unproven live: that this call and the later `PATCH` publish are accepted. A stale tag `3.2.0` (-> `c190177`) already
   exists from run 49628633208 and is the right commit, so it is reused.
+
+## Fifth run: 403 on POST /releases = `workflows` permission needed for an older commit
+
+- `GH_DEBUG=api` showed `X-Accepted-Github-Permissions: contents=write; contents=write,workflows=write`. Hypothesis (unproven):
+  releasing `c190177`, whose `.github/workflows` differ from the current ones, needs `workflows`, which `GITHUB_TOKEN` cannot hold.
+  AutoPickup always releases the tip, so it never hits this.
+- Action: deleted the orphan tag `3.2.0` (no release was attached) and bumped `policy-version` to 3 so the first release is the tip.
+  If this run still gets 403, the hypothesis is wrong: re-read the headers (`GH_DEBUG=api` is still on in the publish step).
+- Rule: a release can only be created for a commit whose workflows equal the tip's; after changing workflows, bump the policy version.
