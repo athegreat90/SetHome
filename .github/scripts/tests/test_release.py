@@ -178,13 +178,18 @@ class RealGitTests(unittest.TestCase):
 
     def test_only_commits_since_the_policy_marker_are_released(self):
         self.commit({"gradle.properties": "mod_version=3.0.2\n"}, "old")
-        first = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\n"}, "adopt")
+        first = self.commit({release.POLICY_MARKER: release.POLICY_LINE, "gradle.properties": "mod_version=3.1.0\n"}, "adopt")
         second = self.commit({"README.md": "docs"}, "docs")
         repo = release.Repo(self.root)
         self.assertEqual(repo.mainline(second), [first, second])
 
+    def test_commits_under_an_older_policy_version_are_never_released(self):
+        self.commit({release.POLICY_MARKER: "policy-version: 1\n", "gradle.properties": "mod_version=3.1.0\n"}, "old model")
+        current = self.commit({release.POLICY_MARKER: release.POLICY_LINE + "\n"}, "new model")
+        self.assertEqual(release.Repo(self.root).mainline(current), [current])
+
     def test_merged_feature_commits_are_not_released_individually(self):
-        base = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\n"}, "adopt")
+        base = self.commit({release.POLICY_MARKER: release.POLICY_LINE, "gradle.properties": "mod_version=3.1.0\n"}, "adopt")
         self.git("checkout", "-q", "-b", "feature")
         self.commit({"a.txt": "1"}, "feature one")
         self.commit({"a.txt": "2"}, "feature two")
@@ -194,7 +199,7 @@ class RealGitTests(unittest.TestCase):
         self.assertEqual(release.Repo(self.root).mainline(merge), [base, merge])
 
     def test_runtime_digest_ignores_docs_but_not_code_or_mod_version(self):
-        a = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\nx=1\n",
+        a = self.commit({release.POLICY_MARKER: release.POLICY_LINE, "gradle.properties": "mod_version=3.1.0\nx=1\n",
                          "src/Main.kt": "1"}, "a")
         b = self.commit({"README.md": "docs", ".github/workflows/x.yml": "ci"}, "b")
         c = self.commit({"src/Main.kt": "2"}, "c")

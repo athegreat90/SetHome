@@ -3,3 +3,5 @@ Continuous release policy marker.
 Every first-parent commit on main that contains this file receives exactly one GitHub release
 (see docs/ci/CONTINUOUS_RELEASES.md). Commits before the one that introduced this file are never released
 retroactively. Do not delete or rename this file: removing it stops all automatic releases.
+
+policy-version: 2

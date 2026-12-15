@@ -9,6 +9,11 @@ named in parentheses.
 
 ## [Unreleased]
 
+### Fixed
+- The first release run after the CI rework tried to publish the previous commit with that commit's own script and
+  failed. `.github/release-policy` now carries `policy-version: 2`, so only commits under the current release model are
+  released.
+
 ## [3.2.0] - 2026-12-15
 
 Minecraft 26.4 support plus new test, quality and release infrastructure. Version 3.1.0 was prepared but never

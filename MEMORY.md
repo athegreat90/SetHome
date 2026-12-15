@@ -554,3 +554,12 @@ CHANGELOG folds the 3.1.0 content into 3.2.0.
 
 The reworked workflows have only had actionlint and offline tests; they have not run on GitHub yet. Sonar and Tailscale
 credentials are confirmed only by the green `sonar / analyze` job on the stuck 3.1.0 run.
+
+## First run on `main` failed: workflows are from HEAD, scripts are from the released commit
+
+- The reusable `release-commit.yml` checks out the commit being released and runs *that commit's* `release.py publish`.
+  After PR #11 the plan listed `62bd61b` (PR #10, old model) as pending; its script still demanded a qualification record
+  and `publish` failed with `FileNotFoundError: sethome-3.1.0.qualification.json`. Nothing was tagged or drafted.
+- Fix: `.github/release-policy` carries `policy-version: 2` and `Repo.mainline` only accepts commits whose marker has it.
+  Rule for the future: when the release model changes, bump the policy version in the same change, so history written for
+  an older model is not released by the newer workflows.

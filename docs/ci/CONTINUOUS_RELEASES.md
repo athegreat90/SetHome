@@ -4,7 +4,9 @@ Every first-parent commit on `main` that contains [`.github/release-policy`](../
 what ships** gets exactly one GitHub Release. What ships is `src/`, `build.gradle`, `settings.gradle`,
 `gradle.properties` (including `mod_version`) and `gradle/`; documentation, CI and QA-tooling commits release nothing and
 consume no version, the same rule AutoPickup uses. Older commits are never released retroactively; the marker file is the adoption point, so do not
-delete it. Nothing is published to Modrinth or any other marketplace.
+delete it. The marker also carries `policy-version: 2`: a commit whose marker lacks that exact line is never released,
+so when the release model changes, bump the number (in `release.py` and the marker) to start a new adoption point
+instead of releasing history that older scripts cannot publish. Nothing is published to Modrinth or any other marketplace.
 
 ## Triggers
 
