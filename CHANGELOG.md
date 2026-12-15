@@ -10,6 +10,9 @@ named in parentheses.
 ## [Unreleased]
 
 ### Fixed
+- Creating the draft release failed with HTTP 422 (`prerelease` "False" is not a boolean): booleans are now sent as
+  JSON literals to the GitHub API.
+- Draft assets are uploaded by release id through the uploads API (`gh release upload <tag>` cannot see drafts).
 - The first release run after the CI rework tried to publish the previous commit with that commit's own script and
   failed. `.github/release-policy` now carries `policy-version: 2`, so only commits under the current release model are
   released.

@@ -180,7 +180,8 @@ class GitHub:
         if paginate:
             args += ["--paginate", "--slurp"]
         for key, value in (fields or {}).items():
-            args += ["-f" if isinstance(value, str) else "-F", f"{key}={value}"]
+            # `-F` types true/false/numbers; Python's True/False would be sent as the strings "True"/"False" (HTTP 422).
+            args += ["-f", f"{key}={value}"] if isinstance(value, str) else ["-F", f"{key}={json.dumps(value)}"]
         result = subprocess.run([*args, endpoint], capture_output=True, text=True)
         if result.returncode:
             if "HTTP 404" in result.stderr:
@@ -210,11 +211,14 @@ class GitHub:
                          "draft": True, "prerelease": False})
 
     def upload(self, release, name, data):
+        # By release id: `gh release upload <tag>` cannot find a draft, because drafts have no public tag lookup.
         path = Path(os.environ.get("RUNNER_TEMP", ".")) / uuid.uuid4().hex / name
         path.parent.mkdir(parents=True)
         path.write_bytes(data)
-        subprocess.run(["gh", "release", "upload", release["tag_name"], str(path), "--repo", self.repository],
-                       check=True)
+        subprocess.run(["gh", "api", "--method", "POST", "-H", "Content-Type: application/octet-stream",
+                        "--input", str(path),
+                        f"https://uploads.github.com/repos/{self.repository}/releases/{release['id']}/assets?name={name}"],
+                       check=True, stdout=subprocess.DEVNULL)
 
     def download(self, asset_id):
         return subprocess.check_output(
