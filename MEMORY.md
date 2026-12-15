@@ -571,3 +571,11 @@ credentials are confirmed only by the green `sonar / analyze` job on the stuck 3
   not see it. Fix: booleans are serialized with `json.dumps`; `GitHubApiTests` pins the exact `gh` arguments.
 - Lesson: the real `GitHub.api` argument building needs its own test; the first live run is where such bugs surface.- Reviewed the rest of `GitHub` while there: assets are now uploaded to the draft by release id via the uploads API,
   because `gh release upload <tag>` resolves releases by public tag and drafts have none. Not yet proven live.
+
+## Third run failed: fixes never reached the commit that was already pending
+
+- `publish` ran `.github/scripts/release.py` from the checkout of the commit being released. Commit `c190177` (3.2.0)
+  contained the HTTP 422 bug, so merging the fix later did not help: the plan kept returning `c190177` and its own broken
+  script ran again. Fix: `release-commit.yml` checks out `.github/scripts` of `github.sha` (the workflow's commit) into
+  `.release-tools/` and runs that copy against the candidate checkout. Rule: tooling from the workflow, code from the
+  candidate.

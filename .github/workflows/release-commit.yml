@@ -54,7 +54,19 @@ jobs:
           mkdir release-assets
           cp "build/libs/$jar" release-assets/
           (cd release-assets && sha512sum "$jar" > "$jar.sha512" && sha512sum --check "$jar.sha512")
-          GITHUB_REF=refs/heads/main JAR_DIRECTORY=release-assets python3 .github/scripts/release.py candidate
+
+      # The release tooling always comes from the workflow's own commit, never from the commit being released: an older
+      # candidate (pending, or retried after a failure) must be published by the current, fixed script.
+      - name: Checkout the release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Verify the candidate
+        run: GITHUB_REF=refs/heads/main JAR_DIRECTORY=release-assets python3 .release-tools/.github/scripts/release.py candidate
 
       - name: Record Sonar metadata
         run: |
@@ -116,6 +128,16 @@ jobs:
           fetch-tags: true
           persist-credentials: false
 
+      # The release tooling always comes from the workflow's own commit, never from the commit being released: an older
+      # candidate (pending, or retried after a failure) must be published by the current, fixed script.
+      - name: Checkout the release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -133,4 +155,4 @@ jobs:
           subject-path: release-assets/sethome-${{ inputs.version }}.jar
 
       - name: Create, verify and publish the release
-        run: python3 .github/scripts/release.py publish
+        run: python3 .release-tools/.github/scripts/release.py publish
