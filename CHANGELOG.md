@@ -4,14 +4,37 @@ All notable changes to SetHome are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
 Entries before 3.0.2 were reconstructed from the git history (commit dates and the `mod_version` recorded in
-`gradle.properties` at each commit). Only `3.0.0-RC1` and `3.0.1` were ever tagged; other versions map to the commit
+`gradle.properties` at each commit; all 46 commits before 3.1.0 were checked). Only `3.0.0-RC1` and `3.0.1` were ever tagged; other versions map to the commit
 named in parentheses.
 
 ## [Unreleased]
 
+Will ship as 3.1.0.
+
 ### Added
-- Snapshot pre-releases: every push to `main` that changes code (and a manual workflow dispatch) publishes a GitHub
-  pre-release `<mod_version>-main.<run number>` with the packaged JAR. Snapshots never publish to Modrinth.
+- Minecraft 26.4 support (compiled and run against NeoForge `26.4.0.33-beta`, the only 26.4 build published so far).
+  The declared Minecraft range is now `[26.1.2,26.5)`.
+- 43 offline unit tests (JUnit 6, real FILE and SQLite backends in temporary directories, the real config spec) and a
+  JaCoCo XML coverage report for SonarQube. Test dependencies never reach the packaged jar.
+- SonarQube Quality Gate before every commit (`.githooks/pre-commit`, `.qa/scripts/sonar_local.py`) and in CI
+  (`sonar-scan.yml`, `sonar-pull-request.yml`).
+- Continuous releases: every commit that lands on `main` gets its own GitHub release (`MAJOR.MINOR.PATCH`, the jar and
+  its `.sha512`, build provenance attestation) after tests, the Quality Gate and a matching runtime qualification
+  record. `release.yml` reconciles `main` against existing tags and releases on every push, hourly and on demand, so a
+  canceled run never loses a commit. See `docs/ci/CONTINUOUS_RELEASES.md`.
+
+### Changed
+- Kotlin 2.4.21 -> 2.5.0 with KotlinLangForge 2.20.1 -> 2.20.2 (older KotlinLangForge refuses Minecraft 26.4).
+- ModDevGradle 2.0.148 -> 2.0.150, Gradle 9.9.2 -> 9.9.4 (distribution SHA-256 pinned), MongoDB driver 5.15.0 -> 5.17.0,
+  sqlite-jdbc 3.54.1.0 -> 3.55.0.0.
+- `mod_version` is now the base for automatic versions: an unreleased, higher value is used as is, otherwise the next
+  patch is allocated. Pull requests no longer build twice on `main`.
+- Python bytecode is no longer tracked (`e1c85c8`).
+
+### Removed
+- Modrinth publishing (`publish.yml`, the Modrinth version check and `MODRINTH_TOKEN` use). GitHub Releases are the
+  only distribution channel.
+- Snapshot pre-releases (`<mod_version>-main.<run number>`); every mainline commit now gets a normal release.
 
 ### Fixed
 - Release automation: the gate now accepts `refs/heads/main` (it still required the retired branch `26`, so a version
@@ -31,11 +54,6 @@ Maintenance release: dependency, Gradle and CI upgrades. No gameplay change; sup
 - GitHub Actions pinned to newer commits: `actions/setup-java` v6.1.0 -> v6.3.0, `gradle/actions/setup-gradle`
   v6.4.0 -> v6.4.1, `Kira-NT/mc-publish` v3.3.1 -> v3.3.2.
 
-### Fixed
-- Release automation: a missing tag is now treated as absent and releases trigger from `main` (#4).
-- Release automation: the Modrinth version check is now authenticated (#5).
-- Release automation: a hidden Modrinth project is treated as having no visible versions (#6).
-
 ### Added
 - This changelog.
 
@@ -47,6 +65,11 @@ Build and CI maintenance; no gameplay change.
 - Gradle wrapper 9.2.1 -> 9.7.0 -> 9.8.1.
 - GitHub Actions pinned to immutable commit SHAs (checkout v7, setup-java v6, setup-gradle v6,
   upload-artifact v7, download-artifact v8, mc-publish v3).
+
+### Fixed
+- Release automation: a missing tag is now treated as absent and releases trigger from `main` (#4).
+- Release automation: the Modrinth version check is now authenticated (#5).
+- Release automation: a hidden Modrinth project is treated as having no visible versions (#6).
 
 ## [3.0.0] - 2026-10-18
 
@@ -107,7 +130,7 @@ First stable release of the Kotlin line, qualified on stable NeoForge 26.3.
 - Initial release for Minecraft 1.21.11 (NeoForge 21.1.226): `/sethome`, `/home`, `/homes` and `/delhome`, with a
   file-based store and a configurable `maxHomesPerPlayer` limit.
 
-[Unreleased]: https://github.com/athegreat90/SetHome/compare/3.0.1...HEAD
-[3.0.2]: https://github.com/athegreat90/SetHome/compare/3.0.1...461d14e
+[Unreleased]: https://github.com/athegreat90/SetHome/compare/3.0.2...HEAD
+[3.0.2]: https://github.com/athegreat90/SetHome/compare/3.0.1...3.0.2
 [3.0.1]: https://github.com/athegreat90/SetHome/compare/3.0.0-RC1...3.0.1
 [3.0.0-RC1]: https://github.com/athegreat90/SetHome/releases/tag/3.0.0-RC1
