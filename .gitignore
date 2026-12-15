@@ -53,3 +53,5 @@ __pycache__/
 .qa/agent-output/
 *.pyc
 .scannerwork/
+
+.qa/scripts/*.jar.log
