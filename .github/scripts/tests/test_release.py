@@ -262,15 +262,13 @@ class FakeGitHub:
     def tag_commit(self, version):
         return self.tags.get(version)
 
-    def create_tag(self, version, sha_):
-        self.tags[version] = sha_
-        self.log.append(("tag", version))
-
-    def create_draft(self, version, sha_, notes):
+    def create_draft(self, version, sha_, notes, files):
         item = {"id": self.next_id, "tag_name": version, "draft": True, "target_commitish": sha_, "asset_ids": []}
         self.items[self.next_id] = item
         self.next_id += 1
         self.log.append(("draft", version))
+        for name, data in files.items():
+            self.upload(item, name, data)
         return self.view(item)
 
     def upload(self, rel, name, data):
@@ -294,18 +292,20 @@ class FakeGitHub:
         return self.view(self.items[release_id])
 
     def publish(self, release_id):
-        self.items[release_id]["draft"] = False
-        self.log.append(("publish", self.items[release_id]["tag_name"]))
+        item = self.items[release_id]
+        item["draft"] = False
+        self.tags.setdefault(item["tag_name"], item["target_commitish"])  # GitHub tags the target on publication
+        self.log.append(("publish", item["tag_name"]))
 
 
 EXPECTED = {"sethome-3.1.0.jar": b"jar", "sethome-3.1.0.jar.sha512": b"sum"}
 
 
 class PublishTests(unittest.TestCase):
-    def test_creates_tag_draft_assets_and_publishes_last(self):
+    def test_creates_draft_with_assets_and_publishes_last(self):
         gh = FakeGitHub()
         self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
-        self.assertEqual([step for step, _ in gh.log], ["tag", "draft", "publish"])
+        self.assertEqual([step for step, _ in gh.log], ["draft", "publish"])
         self.assertEqual(gh.tags, {"3.1.0": sha(1)})
         self.assertEqual(sorted(name for name, _ in gh.assets.values()), sorted(EXPECTED))
 
@@ -329,30 +329,23 @@ class PublishTests(unittest.TestCase):
             release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
         self.assertEqual(gh.tags["3.1.0"], sha(9))
 
-    def test_partial_upload_leaves_a_draft_and_retry_completes_it_without_duplicates(self):
+    def test_draft_missing_an_asset_is_completed_without_duplicates(self):
         gh = FakeGitHub()
-        gh.fail_upload_at = 2
-        with self.assertRaises(RuntimeError):
-            release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
-        self.assertTrue(gh.items[1]["draft"])
-        gh.fail_upload_at = None
+        gh.create_draft("3.1.0", sha(1), "", {"sethome-3.1.0.jar": b"jar"})  # a run that died after the first upload
         self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
         self.assertEqual(len(gh.items), 1)
         self.assertEqual(sorted(name for name, _ in gh.assets.values()), sorted(EXPECTED))
 
     def test_draft_with_a_corrupt_asset_is_repaired_before_publishing(self):
         gh = FakeGitHub()
-        gh.create_tag("3.1.0", sha(1))
-        rel = gh.create_draft("3.1.0", sha(1), "")
-        gh.upload(rel, "sethome-3.1.0.jar", b"corrupt")
+        gh.create_draft("3.1.0", sha(1), "", {"sethome-3.1.0.jar": b"corrupt"})
         self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
         self.assertIn(b"jar", [data for _, data in gh.assets.values()])
         self.assertNotIn(b"corrupt", [data for _, data in gh.assets.values()])
 
     def test_draft_with_an_unexpected_asset_is_a_conflict(self):
         gh = FakeGitHub()
-        gh.create_tag("3.1.0", sha(1))
-        gh.upload(gh.create_draft("3.1.0", sha(1), ""), "surprise.bin", b"?")
+        gh.create_draft("3.1.0", sha(1), "", {"surprise.bin": b"?"})
         with self.assertRaises(release.Conflict):
             release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
         self.assertTrue(gh.items[1]["draft"])
@@ -383,6 +376,26 @@ class GitHubApiTests(unittest.TestCase):
         self.assertIn("prerelease=false", args)
         self.assertIn("name=True", args)
         self.assertEqual(args[args.index("name=True") - 1], "-f")
+
+
+class CreateDraftTests(unittest.TestCase):
+    def test_draft_is_created_with_gh_release_create_and_its_assets(self):
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="[[]]", stderr="")
+
+        gh = release.GitHub("o/r")
+        draft = {"tag_name": "3.2.0", "draft": True, "id": 7, "assets": []}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"RUNNER_TEMP": tmp}), \
+                patch.object(release.subprocess, "run", fake_run), patch.object(gh, "releases", lambda: [draft]):
+            self.assertEqual(gh.create_draft("3.2.0", sha(1), "notes", {"a.jar": b"1", "a.jar.sha512": b"2"}), draft)
+        args = calls[0]
+        self.assertEqual(args[:4], ["gh", "release", "create", "3.2.0"])
+        for flag in ("--draft", "--target", sha(1), "--notes", "notes"):
+            self.assertIn(flag, args)
+        self.assertEqual(sorted(Path(a).name for a in args if a.endswith((".jar", ".sha512"))), ["a.jar", "a.jar.sha512"])
 
 
 class UploadTests(unittest.TestCase):

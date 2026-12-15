@@ -579,3 +579,12 @@ credentials are confirmed only by the green `sonar / analyze` job on the stuck 3
   script ran again. Fix: `release-commit.yml` checks out `.github/scripts` of `github.sha` (the workflow's commit) into
   `.release-tools/` and runs that copy against the candidate checkout. Rule: tooling from the workflow, code from the
   candidate.
+
+## Fourth run failed: REST `POST /releases` returned 403 with the workflow token
+
+- With the tooling fix live, `create_draft` failed with `Resource not accessible by integration (HTTP 403)` although the job
+  had `contents: write` (the tag POST just before it worked). Not diagnosed further; instead the draft is now created like
+  AutoPickup: `gh release create <tag> <assets> --draft --target <sha>`, then re-read via `releases()`. `create_tag` was
+  removed (the tag exists already or GitHub creates it at `--target`); `FakeGitHub.publish` tags the target to mirror that.
+- Still unproven live: that this call and the later `PATCH` publish are accepted. A stale tag `3.2.0` (-> `c190177`) already
+  exists from run 49628633208 and is the right commit, so it is reused.
