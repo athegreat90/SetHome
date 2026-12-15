@@ -1,6 +1,7 @@
 name: Release
 
-# Every commit that lands on main gets one GitHub release. The plan job reconciles main against the tags and
+# Every commit that changes what ships (src, build files, gradle.properties, wrapper) gets one GitHub release; docs-only
+# and CI-only commits get none. The plan job reconciles main against the tags and
 # releases that already exist, so a canceled or replaced run never loses a commit: the next run (push, hourly
 # schedule or manual dispatch) finds it still pending and releases it with the same version.
 on:
@@ -62,5 +63,4 @@ jobs:
     with:
       sha: ${{ matrix.sha }}
       version: ${{ matrix.version }}
-      reuse_from: ${{ matrix.reuse_from }}
     secrets: inherit

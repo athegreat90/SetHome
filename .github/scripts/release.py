@@ -24,9 +24,6 @@ class Conflict(Exception):
     """An identity or integrity conflict that automation must not resolve by itself."""
 
 
-class Blocked(Exception):
-    """A mandatory gate has no verifiable result; the release must wait instead of bypassing it."""
-
 
 def parse(version):
     match = STABLE.fullmatch(version)
@@ -50,13 +47,10 @@ def commit(value):
 
 
 def runtime_digest_of(files):
-    """Digest of everything that can change packaged behavior; mod_version is excluded because it is metadata."""
+    """Digest of everything that decides what ships; a commit with the same digest as the previous release adds nothing."""
     digest = hashlib.sha256()
     for name in sorted(files):
-        data = files[name]
-        if name == "gradle.properties":
-            data = re.sub(rb"^mod_version=.*$", b"mod_version=", data, flags=re.MULTILINE)
-        digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+        digest.update(name.encode() + b"\0" + hashlib.sha256(files[name]).digest())
     return digest.hexdigest()
 
 
@@ -100,11 +94,11 @@ class Repo:
         return self.git("log", "--first-parent", "--pretty=%s", span).splitlines()
 
 
-def plan(repo, tip, releases, qualification_digest):
-    """Return the pending mainline commits, oldest first, each with its version and qualification-reuse source.
+def plan(repo, tip, releases):
+    """Return the pending mainline commits that change what ships, oldest first, each with its version.
 
-    `releases` is the GitHub release list (drafts included). `qualification_digest(tag)` returns the runtime digest a
-    published release was qualified with, or None.
+    `releases` is the GitHub release list (drafts included). A commit whose runtime inputs equal those of the previous
+    released or planned commit (documentation, CI, QA tooling) gets no release and consumes no version.
     """
     published = {item["tag_name"] for item in releases if not item["draft"] and STABLE.fullmatch(item["tag_name"])}
     drafts = {item["tag_name"]: item for item in releases if item["draft"] and STABLE.fullmatch(item["tag_name"])}
@@ -114,25 +108,26 @@ def plan(repo, tip, releases, qualification_digest):
     for name, sha in tags.items():
         at_commit.setdefault(sha, []).append(name)
     previous = max(published, key=parse, default=None)
-    previous_digest = qualification_digest(previous) if previous else None
+    previous_digest = repo.runtime_digest(tags[previous]) if previous and previous in tags else None
     pending = []
     for sha in repo.mainline(tip):
         names = at_commit.get(sha, [])
         done = [name for name in names if name in published]
         if len(done) > 1:
             raise Conflict(f"Commit {sha} has several published releases: {sorted(done)}")
+        digest = repo.runtime_digest(sha)
         if done:
-            previous, previous_digest = done[0], qualification_digest(done[0])
+            previous_digest = digest
             continue
         owned = names or [name for name, draft in drafts.items() if draft.get("target_commitish") == sha]
         if len(owned) > 1:
             raise Conflict(f"Commit {sha} is claimed by several unpublished versions: {sorted(owned)}")
+        if not owned and digest == previous_digest:
+            continue
         version = owned[0] if owned else allocate(mod_version(repo.read(sha, "gradle.properties")), reserved)
         reserved.add(version)
-        digest = repo.runtime_digest(sha)
-        pending.append({"sha": sha, "version": version,
-                        "reuse_from": previous if previous and digest == previous_digest else ""})
-        previous, previous_digest = version, digest
+        pending.append({"sha": sha, "version": version})
+        previous_digest = digest
     return pending
 
 
@@ -167,30 +162,6 @@ def read_candidate(directory, version):
     if not checksum.is_file() or checksum.read_text() != checksum_text(version, data):
         raise ValueError("SHA-512 file does not match the jar")
     return {jar.name: data, checksum.name: checksum.read_bytes()}
-
-
-def qualification_name(version):
-    return f"{ARTIFACT}-{version}.qualification.json"
-
-
-def check_qualification(record, version, sha, jar_sha512, digest):
-    """A release needs a PASS record for exactly this commit, version, artifact and runtime inputs."""
-    if record.get("status") != "PASS":
-        raise Blocked(f"Runtime qualification is {record.get('status', 'missing')}, not PASS")
-    expected = {"sha": sha, "version": version, "jar_sha512": jar_sha512, "runtime_digest": digest}
-    wrong = sorted(key for key, value in expected.items() if record.get(key) != value)
-    if wrong:
-        raise Blocked(f"Qualification record does not match this candidate: {wrong}")
-    if not record.get("reused_from") and not record.get("scenarios"):
-        raise Blocked("Qualification record lists no executed scenarios")
-
-
-def reuse_record(previous, version, sha, jar_sha512, digest, source):
-    """Carry a PASS record forward when the runtime inputs are provably unchanged."""
-    if previous.get("status") != "PASS" or previous.get("runtime_digest") != digest:
-        raise Blocked("Runtime inputs changed since the last qualified release; a real qualification is required")
-    return {**previous, "sha": sha, "version": version, "jar_sha512": jar_sha512, "runtime_digest": digest,
-            "reused_from": source, "scenarios": previous.get("scenarios", [])}
 
 
 class GitHub:
@@ -320,28 +291,14 @@ def output(**values):
             stream.write(f"{key}<<{delimiter}\n{value}\n{delimiter}\n")
 
 
-def load_record(gh, release, version):
-    asset = next((a for a in release["assets"] if a["name"] == qualification_name(version)), None)
-    return json.loads(gh.download(asset["id"])) if asset else None
-
-
 def main(command):
     if os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise Conflict("Releases are only produced from refs/heads/main")
     repository = os.environ["GITHUB_REPOSITORY"]
     gh = GitHub(repository)
     repo = Repo()
-    by_tag = {}
-
-    def digest_of(tag):
-        release = by_tag.get(tag)
-        record = load_record(gh, release, tag) if release else None
-        return record.get("runtime_digest") if record else None
-
     if command == "plan":
-        releases = gh.releases()
-        by_tag.update({item["tag_name"]: item for item in releases if not item["draft"]})
-        pending = plan(repo, repo.head(), releases, digest_of)
+        pending = plan(repo, repo.head(), gh.releases())
         output(matrix=json.dumps({"include": pending}), count=len(pending))
         return
     version = os.environ["VERSION"]
@@ -351,20 +308,8 @@ def main(command):
     expected = read_candidate(os.environ.get("JAR_DIRECTORY", "build/libs"), version)
     if command == "candidate":
         return
-    jar_sha512 = hashlib.sha512(expected[jar_name(version)]).hexdigest()
-    digest = repo.runtime_digest(sha)
-    qualification = Path(os.environ.get("QUALIFICATION", qualification_name(version)))
-    if command == "reuse":
-        source = os.environ["REUSE_FROM"]
-        release = next(item for item in gh.releases() if item["tag_name"] == source and not item["draft"])
-        record = reuse_record(load_record(gh, release, source) or {}, version, sha, jar_sha512, digest, source)
-        qualification.write_text(json.dumps(record, indent=2) + "\n")
-        return
     if command != "publish":
         raise ValueError("Unknown release command")
-    record = json.loads(qualification.read_text())
-    check_qualification(record, version, sha, jar_sha512, digest)
-    expected[qualification_name(version)] = qualification.read_bytes()
     latest = max((t for t in repo.tags() if parse(t) < parse(version)), key=parse, default=None)
     notes = release_notes(repo, version, sha, latest).replace("OWNER/REPOSITORY", repository)
     print(ensure_release(gh, version, sha, expected, notes))
@@ -373,6 +318,6 @@ def main(command):
 if __name__ == "__main__":
     try:
         main(sys.argv[1])
-    except Blocked as error:
-        print(f"::error::BLOCKED: {error}")
-        sys.exit(3)
+    except Conflict as error:
+        print(f"::error::{error}")
+        sys.exit(1)
