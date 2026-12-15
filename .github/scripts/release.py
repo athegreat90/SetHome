@@ -202,13 +202,22 @@ class GitHub:
             obj = self.api(f"repos/{self.repository}/git/tags/{obj['sha']}")["object"]
         return obj["sha"]
 
-    def create_tag(self, version, sha):
-        self.api(f"repos/{self.repository}/git/refs", "POST", {"ref": f"refs/tags/{version}", "sha": sha})
-
-    def create_draft(self, version, sha, notes):
-        return self.api(f"repos/{self.repository}/releases", "POST",
-                        {"tag_name": version, "target_commitish": sha, "name": version, "body": notes,
-                         "draft": True, "prerelease": False})
+    def create_draft(self, version, sha, notes, files):
+        """Same call AutoPickup publishes with: `gh release create --draft` uploads the assets and, on publication,
+        creates the tag at `--target`. (Creating the tag and the draft through the REST API got HTTP 403 from the
+        workflow token.)"""
+        folder = Path(os.environ.get("RUNNER_TEMP", ".")) / uuid.uuid4().hex
+        folder.mkdir(parents=True)
+        paths = []
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+            paths.append(str(folder / name))
+        subprocess.run(["gh", "release", "create", version, *paths, "--repo", self.repository, "--draft",
+                        "--target", sha, "--title", version, "--notes", notes], check=True)
+        release = next((item for item in self.releases() if item["draft"] and item["tag_name"] == version), None)
+        if release is None:
+            raise RuntimeError(f"Draft release {version} was not found after creating it")
+        return release
 
     def upload(self, release, name, data):
         # By release id: `gh release upload <tag>` cannot find a draft, because drafts have no public tag lookup.
@@ -254,9 +263,7 @@ def ensure_release(gh, version, sha, expected, notes):
     if existing is not None and not existing["draft"]:
         verify_assets(gh, existing, expected)
         return "already-published"
-    if tagged is None:
-        gh.create_tag(version, sha)
-    release = existing or gh.create_draft(version, sha, notes)
+    release = existing or gh.create_draft(version, sha, notes, expected)
     present = {asset["name"]: asset for asset in release["assets"]}
     for name in present.keys() - expected.keys():
         raise Conflict(f"Draft contains an unexpected asset {name}")

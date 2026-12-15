@@ -10,6 +10,8 @@ named in parentheses.
 ## [Unreleased]
 
 ### Fixed
+- The draft release is created with `gh release create --draft --target <sha>` and its assets, as AutoPickup does; the REST
+  `POST /releases` got HTTP 403 ("Resource not accessible by integration") from the workflow token.
 - The release tooling now always comes from the workflow's own commit, so a pending or retried older commit is published by
   the current script instead of its own (possibly broken) copy.
 - Creating the draft release failed with HTTP 422 (`prerelease` "False" is not a boolean): booleans are now sent as
