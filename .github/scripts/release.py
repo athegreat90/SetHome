@@ -16,6 +16,9 @@ import zipfile
 
 ARTIFACT = "sethome"
 POLICY_MARKER = ".github/release-policy"
+# The marker must carry this line: bumping it starts a new adoption point, so commits written for an older release
+# model (whose scripts cannot publish under the current workflows) are never released retroactively.
+POLICY_LINE = "policy-version: 2"
 RUNTIME_PATHS = ("src", "build.gradle", "settings.gradle", "gradle.properties", "gradle")
 STABLE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
 
@@ -72,8 +75,8 @@ class Repo:
         shas = self.git("rev-list", "--first-parent", tip).split()
         selected = []
         for sha in shas:
-            if subprocess.run(["git", "-C", self.root, "cat-file", "-e", f"{sha}:{POLICY_MARKER}"],
-                              capture_output=True).returncode:
+            marker = subprocess.run(["git", "-C", self.root, "show", f"{sha}:{POLICY_MARKER}"], capture_output=True, text=True)
+            if marker.returncode or POLICY_LINE not in marker.stdout.splitlines():
                 break
             selected.append(sha)
         return selected[::-1]
