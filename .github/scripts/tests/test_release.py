@@ -47,11 +47,11 @@ class FakeRepo:
         return dict(self._tags)
 
     def runtime_digest(self, commit_sha):
-        return self.digests.get(commit_sha, "same")
+        return self.digests.get(commit_sha, commit_sha)  # every commit changes the runtime unless a test says otherwise
 
 
-def run_plan(repo, releases=(), qualified=None):
-    return release.plan(repo, repo.shas[-1], list(releases), lambda tag: (qualified or {}).get(tag))
+def run_plan(repo, releases=()):
+    return release.plan(repo, repo.shas[-1], list(releases))
 
 
 class AllocationTests(unittest.TestCase):
@@ -114,7 +114,7 @@ class ReconciliationTests(unittest.TestCase):
 
     def test_existing_tag_without_release_is_recovered_not_reallocated(self):
         repo = FakeRepo(["3.1.0"] * 2, tags={"3.1.0": sha(1)})
-        self.assertEqual(run_plan(repo)[0], {"sha": sha(1), "version": "3.1.0", "reuse_from": ""})
+        self.assertEqual(run_plan(repo)[0], {"sha": sha(1), "version": "3.1.0"})
 
     def test_existing_draft_for_the_same_commit_is_recovered(self):
         repo = FakeRepo(["3.1.0"])
@@ -130,15 +130,28 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaises(release.Conflict):
             run_plan(repo)
 
-    def test_reuse_only_when_runtime_inputs_match_a_qualified_release(self):
-        repo = FakeRepo(["3.1.0"] * 3, tags={"3.1.0": sha(1)},
-                        digests={sha(1): "A", sha(2): "A", sha(3): "B"})
-        pending = run_plan(repo, [published("3.1.0")], qualified={"3.1.0": "A"})
-        self.assertEqual([p["reuse_from"] for p in pending], ["3.1.0", ""])
+    def test_commits_that_do_not_change_the_runtime_inputs_get_no_release_and_no_version(self):
+        repo = FakeRepo(["3.1.0"] * 4, tags={"3.1.0": sha(1)},
+                        digests={sha(1): "A", sha(2): "A", sha(3): "B", sha(4): "B"})
+        pending = run_plan(repo, [published("3.1.0")])
+        self.assertEqual([(p["sha"], p["version"]) for p in pending], [(sha(3), "3.1.1")])
 
-    def test_no_reuse_without_a_previous_qualification(self):
-        repo = FakeRepo(["3.1.0"] * 2, tags={"3.1.0": sha(1)})
-        self.assertEqual(run_plan(repo, [published("3.1.0")])[0]["reuse_from"], "")
+    def test_docs_only_history_after_a_release_plans_nothing(self):
+        repo = FakeRepo(["3.1.0"] * 3, tags={"3.1.0": sha(1)}, digests={sha(i): "A" for i in (1, 2, 3)})
+        self.assertEqual(run_plan(repo, [published("3.1.0")]), [])
+
+    def test_a_mod_version_bump_alone_is_a_release(self):
+        # mod_version lives in gradle.properties, which is a runtime input, so its digest changes.
+        repo = FakeRepo(["3.1.0", "3.2.0"], tags={"3.1.0": sha(1)}, digests={sha(1): "A", sha(2): "B"})
+        self.assertEqual([p["version"] for p in run_plan(repo, [published("3.1.0")])], ["3.2.0"])
+
+    def test_first_release_never_skips_the_first_commit(self):
+        repo = FakeRepo(["3.1.0"] * 2, digests={sha(1): "A", sha(2): "A"})
+        self.assertEqual([p["version"] for p in run_plan(repo)], ["3.1.0"])
+
+    def test_an_unpublished_tag_is_recovered_even_when_the_runtime_did_not_change(self):
+        repo = FakeRepo(["3.1.0"] * 2, tags={"3.1.0": sha(1), "3.1.1": sha(2)}, digests={sha(1): "A", sha(2): "A"})
+        self.assertEqual([p["version"] for p in run_plan(repo, [published("3.1.0")])], ["3.1.1"])
 
 
 class RealGitTests(unittest.TestCase):
@@ -180,12 +193,12 @@ class RealGitTests(unittest.TestCase):
         merge = self.git("rev-parse", "HEAD")
         self.assertEqual(release.Repo(self.root).mainline(merge), [base, merge])
 
-    def test_runtime_digest_ignores_docs_and_mod_version_but_not_code(self):
+    def test_runtime_digest_ignores_docs_but_not_code_or_mod_version(self):
         a = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\nx=1\n",
                          "src/Main.kt": "1"}, "a")
-        b = self.commit({"README.md": "docs", "gradle.properties": "mod_version=3.1.1\nx=1\n"}, "b")
+        b = self.commit({"README.md": "docs", ".github/workflows/x.yml": "ci"}, "b")
         c = self.commit({"src/Main.kt": "2"}, "c")
-        d = self.commit({"gradle.properties": "mod_version=3.1.1\nx=2\n"}, "d")
+        d = self.commit({"gradle.properties": "mod_version=3.2.0\nx=1\n"}, "d")
         repo = release.Repo(self.root)
         self.assertEqual(repo.runtime_digest(a), repo.runtime_digest(b))
         self.assertNotEqual(repo.runtime_digest(b), repo.runtime_digest(c))
@@ -225,40 +238,6 @@ class CandidateTests(unittest.TestCase):
         make_candidate(self.tmp.name, metadata_version="3.0.9")
         with self.assertRaisesRegex(ValueError, "metadata"):
             release.read_candidate(self.tmp.name, "3.1.0")
-
-
-class QualificationTests(unittest.TestCase):
-    ok = {"status": "PASS", "sha": sha(1), "version": "3.1.0", "jar_sha512": "j", "runtime_digest": "d",
-          "scenarios": [{"id": "SH-COMMANDS", "status": "PASS"}]}
-
-    def check(self, **changes):
-        release.check_qualification({**self.ok, **changes}, "3.1.0", sha(1), "j", "d")
-
-    def test_matching_pass_record_is_accepted(self):
-        self.check()
-
-    def test_failed_or_missing_status_blocks(self):
-        for status in ("FAIL", "BLOCKED", None):
-            with self.assertRaises(release.Blocked):
-                self.check(status=status)
-
-    def test_record_for_another_artifact_or_commit_blocks(self):
-        for key in ("sha", "version", "jar_sha512", "runtime_digest"):
-            with self.assertRaises(release.Blocked, msg=key):
-                self.check(**{key: "other"})
-
-    def test_pass_without_scenarios_blocks(self):
-        with self.assertRaises(release.Blocked):
-            self.check(scenarios=[])
-
-    def test_reuse_requires_identical_runtime_inputs(self):
-        record = release.reuse_record(self.ok, "3.1.1", sha(2), "j2", "d", "3.1.0")
-        self.assertEqual((record["reused_from"], record["version"], record["jar_sha512"]), ("3.1.0", "3.1.1", "j2"))
-        release.check_qualification(record, "3.1.1", sha(2), "j2", "d")
-        with self.assertRaises(release.Blocked):
-            release.reuse_record(self.ok, "3.1.1", sha(2), "j2", "changed", "3.1.0")
-        with self.assertRaises(release.Blocked):
-            release.reuse_record({**self.ok, "status": "FAIL"}, "3.1.1", sha(2), "j2", "d", "3.1.0")
 
 
 class FakeGitHub:
@@ -314,8 +293,7 @@ class FakeGitHub:
         self.log.append(("publish", self.items[release_id]["tag_name"]))
 
 
-EXPECTED = {"sethome-3.1.0.jar": b"jar", "sethome-3.1.0.jar.sha512": b"sum",
-            "sethome-3.1.0.qualification.json": b"{}"}
+EXPECTED = {"sethome-3.1.0.jar": b"jar", "sethome-3.1.0.jar.sha512": b"sum"}
 
 
 class PublishTests(unittest.TestCase):
@@ -457,6 +435,16 @@ class WorkflowPolicyTests(unittest.TestCase):
         for name, text in self.workflows.items():
             expected = 1 if name in ("release.yml", "release-commit.yml") else 0
             self.assertEqual(text.count("contents: write"), expected, name)
+
+    def test_releases_need_no_self_hosted_runner_and_publish_waits_for_build_and_sonar(self):
+        for name, text in self.workflows.items():
+            self.assertNotIn("self-hosted", text, name)
+            self.assertNotIn("minecraft-qa", text, name)
+            self.assertNotIn("qualification", text, name)
+        text = self.workflows["release-commit.yml"]
+        self.assertRegex(text[text.index("  publish:"):], r"needs: \[build, sonar\]")
+        self.assertNotIn("runtime-qa", text)
+        self.assertFalse((ROOT / ".github/actionlint.yaml").exists())
 
     def test_only_the_publish_job_writes_contents(self):
         text = self.workflows["release-commit.yml"]

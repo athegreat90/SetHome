@@ -521,3 +521,36 @@ re-verify it when bumping.
 - Verified: `build`, `prepareServerRun`, `prepareClientRun`, 37 offline Python tests, jarJar contents (Mongo 5.15.0,
   sqlite 3.54.1.0). NOT verified: packaged-jar server start and populated SQLite/Mongo CRUD on the new versions.
 - `CHANGELOG.md` introduced; pre-3.0.2 entries are reconstructed from commit dates and historical `mod_version`s.
+
+# CI aligned with AutoPickup, SetHome 3.2.0, dated 2026-12-15
+
+## Why the `minecraft-qa` runtime gate was removed
+
+- PR #10 added a `runtime-qa` job on `[self-hosted, windows, minecraft-qa]` that qualified every release jar in a real
+  game. No such runner existed, so the first run on `main` (3.1.0) sat queued and nothing was ever published. GitHub's
+  hosted runners have no display and cannot run a Minecraft client, so the gate can only live on the owner's PC.
+- AutoPickup (the reference project) never had one: all its jobs are `ubuntu-latest` and its releases are gated by
+  build, tests and the SonarQube Quality Gate. Decision: do the same. Real-game QA (`.qa/scripts/qualify.py`, nine
+  scenarios) stays in the repo as a **manual pre-merge check**; its JSON is a local report that no workflow reads.
+- Cost: a released jar is no longer proven in a real game by CI. 26.4 was verified by hand on the beta loader only.
+
+## What was taken from AutoPickup, what was kept
+
+- Taken: release only when what ships changed (`src/`, `build.gradle`, `settings.gradle`, `gradle.properties`,
+  `gradle/`); release assets are just the jar and its `.sha512`; no self-hosted runners.
+- Kept (stronger than AutoPickup): tags are the state, one release per pending mainline commit oldest first, recovery of
+  tags/drafts, SHA-512 draft/verify/attest/publish, and the Dependabot Gradle allow-list (Kotlin, KotlinLangForge,
+  ModDevGradle and NeoForge are qualified by hand, so Dependabot only proposes junit/mockito/mongodb/sqlite).
+- `release.py plan` now skips a commit whose runtime digest equals the previous released or planned commit's digest, and
+  that skipped commit consumes no version. The digest no longer masks `mod_version`, so bumping it alone releases
+  (AutoPickup behaves the same because `gradle.properties` is in its diff).
+
+## Version decision
+
+3.1.0 was prepared but never published. `mod_version` moved to 3.2.0 (minor: the release model changed) and the
+CHANGELOG folds the 3.1.0 content into 3.2.0.
+
+## Not verified
+
+The reworked workflows have only had actionlint and offline tests; they have not run on GitHub yet. Sonar and Tailscale
+credentials are confirmed only by the green `sonar / analyze` job on the stuck 3.1.0 run.

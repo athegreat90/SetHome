@@ -12,7 +12,7 @@ the owner to type commands or take screenshots. A green build or passing unit te
   report (`.qa/schemas/report.schema.json`). It never edits code or the configuration under test. No second provider
   was available in the session that built this setup, so **independent QA was not executed there and is BLOCKED**; the
   deterministic scripts below produced the evidence instead.
-- The scripted path (`qualify.py`) is deterministic and is what releases rely on.
+- The scripted path (`qualify.py`) is deterministic. It is a manual pre-merge check: CI and releases do not run it.
 
 ## Controlling Minecraft (in priority order)
 
@@ -36,7 +36,7 @@ Git Bash. Scratch servers live in `~/.sethome-qa` (override with `SETHOME_QA_HOM
   its own command line. The harness refuses to run when any other `Minecraft*` window exists, so it never drives another
   project's game. Known limitation: this client has the mod on its dev classpath; a vanilla client without SetHome or
   KotlinLangForge (the real server-only deployment) needs a launcher-based client and is **not** covered yet.
-- The candidate is the exact jar: its SHA-512 is in every report and in the qualification record.
+- The candidate is the exact jar: its SHA-512 is in every report.
 
 ## Evidence
 

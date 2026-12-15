@@ -1,7 +1,7 @@
 name: Release commit
 
 # Reusable: builds one mainline commit once and publishes exactly those bytes after every gate passed:
-# unit tests, SonarQube Quality Gate and runtime qualification of this artifact (or a verified reuse).
+# unit tests and the SonarQube Quality Gate of this exact commit.
 on:
   workflow_call:
     inputs:
@@ -11,10 +11,6 @@ on:
       version:
         required: true
         type: string
-      reuse_from:
-        required: false
-        type: string
-        default: ''
 
 permissions: {}
 
@@ -96,85 +92,9 @@ jobs:
       artifact: sonar-inputs-${{ inputs.version }}
     secrets: inherit
 
-  # Real Minecraft client and server on a self-hosted Windows runner labelled `minecraft-qa`. With no such runner
-  # online the job waits and then fails, which blocks the release (it is retried by the hourly schedule).
-  runtime-qa:
-    needs: build
-    if: inputs.reuse_from == ''
-    runs-on: [self-hosted, windows, minecraft-qa]
-    timeout-minutes: 120
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Checkout the qualified commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-
-      - name: Download the exact candidate
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-assets-${{ inputs.version }}
-          path: release-assets
-
-      - name: Qualify the candidate in a real game
-        shell: bash
-        run: python .qa/scripts/qualify.py --jar "release-assets/sethome-${{ inputs.version }}.jar" --commit "${{ inputs.sha }}" --version "${{ inputs.version }}" --out "sethome-${{ inputs.version }}.qualification.json"
-
-      - name: Upload qualification record and evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qualification-${{ inputs.version }}
-          path: sethome-${{ inputs.version }}.qualification.json
-          if-no-files-found: error
-
-  # Documentation, dependency-metadata and other commits whose runtime inputs are byte-identical to the last
-  # qualified release carry that qualification forward (verified, never assumed).
-  reuse-qualification:
-    needs: build
-    if: inputs.reuse_from != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GITHUB_REF: refs/heads/main
-      VERSION: ${{ inputs.version }}
-      COMMIT: ${{ inputs.sha }}
-      REUSE_FROM: ${{ inputs.reuse_from }}
-      JAR_DIRECTORY: release-assets
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-
-      - name: Download the candidate
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-assets-${{ inputs.version }}
-          path: release-assets
-
-      - name: Verify the runtime inputs are unchanged and carry the record forward
-        run: python3 .github/scripts/release.py reuse
-
-      - name: Upload qualification record
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qualification-${{ inputs.version }}
-          path: sethome-${{ inputs.version }}.qualification.json
-          if-no-files-found: error
-
   # Stages a draft, verifies what was uploaded byte for byte, and only then publishes.
   publish:
-    needs: [build, sonar, runtime-qa, reuse-qualification]
-    if: >-
-      !cancelled() && needs.build.result == 'success' && needs.sonar.result == 'success' &&
-      (needs.runtime-qa.result == 'success' || needs.reuse-qualification.result == 'success')
+    needs: [build, sonar]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -187,7 +107,6 @@ jobs:
       VERSION: ${{ inputs.version }}
       COMMIT: ${{ inputs.sha }}
       JAR_DIRECTORY: release-assets
-      QUALIFICATION: qualification/sethome-${{ inputs.version }}.qualification.json
     steps:
       - name: Checkout repository with tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -202,12 +121,6 @@ jobs:
         with:
           name: release-assets-${{ inputs.version }}
           path: release-assets
-
-      - name: Download qualification record
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: qualification-${{ inputs.version }}
-          path: qualification
 
       - name: Verify SHA-512 before publishing
         working-directory: release-assets

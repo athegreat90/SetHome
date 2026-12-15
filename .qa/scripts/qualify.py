@@ -1,11 +1,11 @@
-"""Runtime qualification of one release candidate in a real game; writes the record release.py verifies.
+"""Manual real-game qualification of a candidate jar (run it before merging; CI does not).
 
 usage: qualify.py --jar JAR --commit SHA --version V --out FILE [--neo VER --klf VER --scenarios A,B]
+The JSON written to --out is a local report only: no workflow reads it.
 Scenarios run against the exact candidate jar on a scratch dedicated server with a real client. Mandatory scenarios
 are listed in .qa/required-scenarios.txt; any FAIL or BLOCKED among them makes the record status FAIL or BLOCKED.
 """
 import argparse
-import importlib.util
 import json
 import pathlib
 import re
@@ -277,13 +277,6 @@ SCENARIOS = {"SH-VERSION-SMOKE": smoke, "SH-NAMES": names, "SH-LIMITS": limits, 
 PENDING = {}
 
 
-def load_release():
-    spec = importlib.util.spec_from_file_location("release", ROOT / ".github/scripts/release.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--jar", required=True)
@@ -319,9 +312,8 @@ def main():
     states = {r["status"] for r in results if r["id"] in required}
     missing = [r for r in required if r not in {x["id"] for x in results}]
     status = "FAIL" if "FAIL" in states else "BLOCKED" if ("BLOCKED" in states or missing) else "PASS"
-    release = load_release()
     record = {"schema": 1, "status": status, "sha": a.commit, "version": a.version, "jar_sha512": env["artifactSha512"],
-              "runtime_digest": release.Repo(str(ROOT)).runtime_digest(a.commit), "minecraft": env["minecraft"],
+              "minecraft": env["minecraft"],
               "neoforge": a.neo, "scenarios": results, "not_executed": PENDING, "required": required}
     pathlib.Path(a.out).write_text(json.dumps(record, indent=2) + "\n")
     print(f"QUALIFICATION {status}: {results}")

@@ -23,11 +23,12 @@ before 3.0.2 were reconstructed from git history.
 ## Build and run commands
 
 - `./gradlew build` — compile, test (JUnit + JaCoCo) and package the mod jar. `.github/workflows/build.yml` runs it for
-  pull requests only; `main` is built once per release by `.github/workflows/release.yml`. **Every commit that lands on
-  `main` gets its own GitHub Release** (`MAJOR.MINOR.PATCH`; `mod_version` if new and higher, else the next patch), after
-  tests, the SonarQube Quality Gate and a real-game qualification of the exact jar. There is no Modrinth publication and
-  no snapshot channel. See `docs/ci/CONTINUOUS_RELEASES.md` before touching `release.py` or the workflows, and never
-  delete `.github/release-policy` (it is the adoption marker). Do not push or merge without the owner's approval.
+  pull requests only; `main` is built once per release by `.github/workflows/release.yml`. **Every commit on `main` that changes what ships (`src/`, Gradle files, `gradle.properties`, `gradle/`) gets its own
+  GitHub Release** (`MAJOR.MINOR.PATCH`; `mod_version` if new and higher, else the next patch), after tests and the
+  SonarQube Quality Gate; docs-only and CI-only commits release nothing. All jobs run on hosted runners (no self-hosted
+  runner, like AutoPickup). There is no Modrinth publication and no snapshot channel. See `docs/ci/CONTINUOUS_RELEASES.md`
+  before touching `release.py` or the workflows, and never delete `.github/release-policy` (it is the adoption marker).
+  Do not push or merge without the owner's approval.
 - **Before every commit the SonarQube gate runs** (`git config core.hooksPath .githooks`; needs `SONAR_TOKEN`; see
   `docs/ci/SONARQUBE.md`). Never bypass it with `--no-verify`.
 - `./gradlew runClient` — launch a Minecraft client with the mod loaded
@@ -63,8 +64,7 @@ by unit tests. Release automation has offline Python tests (`python -m unittest 
 
 **Gameplay changes must be validated autonomously on a real server and client** (`docs/qa/AUTONOMOUS_RUNTIME_TESTING.md`,
 `.qa/scripts/qualify.py`): a green build or unit tests never replaces it, and the owner is not asked to type commands,
-restart servers or take screenshots. Unattended release qualification needs a self-hosted `minecraft-qa` runner; without
-it releases stay unpublished by design.
+restart servers or take screenshots. CI does not run a game, so run `qualify.py` yourself before merging a gameplay change.
 
 The mod's source is 100% Kotlin (`src/main/kotlin/`, no `src/main/java/` directory exists — `compileJava`
 legitimately runs as `NO-SOURCE`). `compileKotlin` is the task that actually compiles the mod.
