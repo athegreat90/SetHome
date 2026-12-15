@@ -14,7 +14,7 @@ Status is what was actually executed; `NOT RUN` is never a pass. Scenario code: 
 | SH-PERMISSIONS | player without operator rights can use all four commands (single client; no multi-player interaction) | yes | yes |
 | Unit tests | repositories, config, migration, storage service, command registration | `./gradlew test` | yes (build) |
 | GameTests | none defined, `runGameTestServer` verifies nothing | no | no |
-| Vanilla (mod-less) client | server-only install | **NOT RUN** (only the dev client is available) | no |
-| Independent QA agent | exploratory second opinion | **BLOCKED** (no second provider in the build session) | no |
+| SH-SERVER-ONLY | client without SetHome plays on the modded server (client still has KotlinLangForge on its dev classpath; a launcher-based vanilla client was not used) | yes | yes |
+| Independent QA agent | Codex ran 21 exploratory checks through the broker (`.qa/results/independent-qa.json`, not versioned): 19 PASS, 1 FAIL (Unicode name gives a generic parser error, pre-existing, low), 1 BLOCKED (200-char name refused by the broker; 191 chars passed) | manual | no |
 
 Latest recorded results are in `.qa/results/` (not versioned) and summarized in [COMPATIBILITY_MATRIX](COMPATIBILITY_MATRIX.md).

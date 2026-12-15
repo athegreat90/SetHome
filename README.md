@@ -53,7 +53,9 @@ All four commands are available to players without operator permissions and must
 Each player manages their own homes.
 
 - Home names are single words without spaces and are normalized to lowercase: `Base` and `base` refer
-  to the same home.
+  to the same home. Names use Minecraft's unquoted-word characters (letters, digits, `_`, `-`, `.`, `+`); other
+  characters such as accents are rejected by the command parser with a generic "trailing data" error (unchanged
+  from earlier releases, found by the independent QA run).
 - Players can save **5 homes by default**. The server owner can change this limit in the configuration.
 - An existing name cannot be overwritten. To move a home, delete it with `/delhome <name>`, then run
   `/sethome <name>` at the new location.

@@ -123,12 +123,12 @@ class Server:
 class Client:
     """The dev client joins 127.0.0.1 as offline user Dev. Only processes started from this repo are touched."""
 
-    def __init__(self, server, port=qa_env.PORT):
-        self.server, self.port = server, port
+    def __init__(self, server, port=qa_env.PORT, task="runClientConnect"):
+        self.server, self.port, self.task = server, port, task
 
     def _processes(self):
         cmd = ("Get-CimInstance Win32_Process -Filter \"Name='java.exe'\" | Where-Object "
-               "{ $_.CommandLine -like '*fml.modFolders=sethome*' -and $_.CommandLine -like '*SetHome*' } "
+               "{ $_.CommandLine -like '*moddev*RunVmArgs.txt*' -and $_.CommandLine -like '*SetHome*' } "
                "| Select-Object -ExpandProperty ProcessId")
         out = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True).stdout
         return [int(p) for p in out.split()]
@@ -143,7 +143,7 @@ class Client:
             raise RuntimeError("another Minecraft window is open; refusing to drive the wrong game")
         mark = len(self.server.log())
         gradlew = str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
-        subprocess.Popen([gradlew, "runClientConnect", f"-Pqa_port={self.port}", "--console=plain",
+        subprocess.Popen([gradlew, self.task, f"-Pqa_port={self.port}", "--console=plain",
                           *os.environ.get("QA_GRADLE_ARGS", "").split()], cwd=ROOT,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not self.server.wait_for(rf"{PLAYER}\[/127\.0\.0\.1:\d+\] logged in", mark, timeout):

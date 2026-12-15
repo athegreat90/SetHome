@@ -44,10 +44,10 @@ def near(a, b, tol=0.01):
     return a is not None and b is not None and len(a) == len(b) and all(abs(x - y) <= tol for x, y in zip(a, b))
 
 
-def session(server_dir, jar, cfg):
+def session(server_dir, jar, cfg, task="runClientConnect"):
     server = Server(server_dir, jar, cfg)
     server.start()
-    client = Client(server)
+    client = Client(server, task=task)
     if not client.start():
         server.stop()
         raise RuntimeError("client did not join")
@@ -250,9 +250,30 @@ def permissions(s, ctx):
         client.stop(); server.stop()
 
 
+def server_only(s, ctx):
+    """A client that does not have SetHome (or KotlinLangForge) installed plays on the modded server."""
+    server, client = session(ctx["server_dir"], ctx["jar"], config(), "runClientVanilla")
+    try:
+        s.check("server-has-mod", "SetHome on server", "present", "sethome" in server.log().lower())
+        place(server, -120.5, -160.5)
+        p1 = server.position()
+        client.chat("/sethome base")
+        s.check("sethome-works-without-client-mod", "base saved", saved(server, "base"), saved(server, "base"), [client.shot(s, "vanilla-sethome")])
+        place(server, -240.5, -300.5, 0, 0)
+        client.chat("/home base", 3)
+        s.check("home-works-without-client-mod", p1, server.position(), near(p1, server.position()), [client.shot(s, "vanilla-home")])
+        log = qalib.ROOT / "run/logs/latest.log"
+        text = log.read_text(errors="replace") if log.exists() else ""
+        mod_list = text[text.find("Mod List:"):][:400] if "Mod List:" in text else ""
+        s.check("client-did-not-load-sethome", "client mod list without sethome", mod_list.replace("\n", " ").strip()[:160],
+                bool(mod_list) and "(sethome)" not in mod_list.lower() and "sethome" not in mod_list.lower())
+    finally:
+        client.stop(); server.stop()
+
+
 SCENARIOS = {"SH-VERSION-SMOKE": smoke, "SH-NAMES": names, "SH-LIMITS": limits, "SH-TELEPORT": teleport,
              "SH-SQLITE": sqlite, "SH-MIGRATION": migration, "SH-MONGODB": mongodb,
-             "SH-PERMISSIONS": permissions}
+             "SH-PERMISSIONS": permissions, "SH-SERVER-ONLY": server_only}
 PENDING = {}
 
 

@@ -104,6 +104,14 @@ neoForge {
                     "127.0.0.1:${project.findProperty('qa_port') ?: '25580'}"
         }
 
+        // QA client without SetHome: proves a server-only install works for players who have not installed the mod.
+        clientVanilla {
+            client()
+            loadedMods = []
+            programArguments.addAll '--username', 'Dev', '--quickPlayMultiplayer',
+                    "127.0.0.1:${project.findProperty('qa_port') ?: '25580'}"
+        }
+
         server {
             server()
             programArgument '--nogui'
