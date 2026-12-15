@@ -97,6 +97,13 @@ neoForge {
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
+        // QA client: offline user "Dev" joins a loopback dedicated server (port from -Pqa_port, default 25580).
+        clientConnect {
+            client()
+            programArguments.addAll '--username', 'Dev', '--quickPlayMultiplayer',
+                    "127.0.0.1:${project.findProperty('qa_port') ?: '25580'}"
+        }
+
         server {
             server()
             programArgument '--nogui'
