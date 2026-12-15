@@ -10,8 +10,8 @@ Status is what was actually executed; `NOT RUN` is never a pass. Scenario code: 
 | SH-TELEPORT | `/home` into the Nether and the End | yes | yes |
 | SH-SQLITE | SQLite row content, restart persistence, FILE unused | yes | yes |
 | SH-MIGRATION | FILE -> SQLite, idempotent, source untouched | yes | yes |
-| SH-MONGODB | MongoDB CRUD, unique index | **NOT RUN** (no disposable instance on this machine) | no |
-| SH-PERMISSIONS | non-operator player | **NOT RUN** (needs a second client) | no |
+| SH-MONGODB | MongoDB document content, unique index, restart persistence, `/delhome` (disposable `mongo:8` container) | yes (needs Docker) | yes |
+| SH-PERMISSIONS | player without operator rights can use all four commands (single client; no multi-player interaction) | yes | yes |
 | Unit tests | repositories, config, migration, storage service, command registration | `./gradlew test` | yes (build) |
 | GameTests | none defined, `runGameTestServer` verifies nothing | no | no |
 | Vanilla (mod-less) client | server-only install | **NOT RUN** (only the dev client is available) | no |

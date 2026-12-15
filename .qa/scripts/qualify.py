@@ -30,7 +30,7 @@ def config(mode="FILE", max_homes=5, migrate=False):
 def fresh(server_dir):
     for name in ("world", "config/sethome", "scenario-config.toml", "serverd.log", "cmdq"):
         target = server_dir / name
-        for _ in range(20):  # a just-stopped JVM can still hold the SQLite file for a moment
+        for _ in range(60):  # a just-stopped JVM can still hold the SQLite file for a moment
             try:
                 shutil.rmtree(target) if target.is_dir() else target.unlink(missing_ok=True)
                 break
@@ -51,7 +51,7 @@ def session(server_dir, jar, cfg):
     if not client.start():
         server.stop()
         raise RuntimeError("client did not join")
-    server.cmd(f"gamemode creative {qalib.PLAYER}")
+    server.cmd(f"gamemode spectator {qalib.PLAYER}")  # no gravity: positions stay comparable
     return server, client
 
 
@@ -185,10 +185,75 @@ def migration(s, ctx):
             (seeded / "sethome.toml").read_bytes() == original)
 
 
+MONGO_CONTAINER, MONGO_URI = "sethome-qa-mongo", "mongodb://127.0.0.1:27099"
+
+
+def mongo_docs():
+    """Homes straight from the disposable MongoDB container, as JSON lines."""
+    js = "JSON.stringify(db.getSiblingDB('sethome').homes.find({}, {_id: 0}).sort({homeName: 1}).toArray())"
+    out = subprocess.run(["docker", "exec", MONGO_CONTAINER, "mongosh", "--quiet", "--eval", js],
+                         capture_output=True, text=True, timeout=60)
+    return json.loads(out.stdout.strip() or "[]")
+
+
+def mongodb(s, ctx):
+    if subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", MONGO_CONTAINER], capture_output=True,
+                      text=True).stdout.strip() != "true":
+        s.blocked("mongo-available", f"container {MONGO_CONTAINER} is not running (docker run -p 127.0.0.1:27099:27017 mongo:8)")
+        return
+    subprocess.run(["docker", "exec", MONGO_CONTAINER, "mongosh", "--quiet", "--eval", "db.getSiblingDB('sethome').dropDatabase()"],
+                   capture_output=True)
+    cfg = config("MONGODB") + f'\t[storage.mongodb]\n\t\turi = "{MONGO_URI}"\n\t\tdatabase = "sethome"\n\t\tcollection = "homes"\n'
+    server, client = session(ctx["server_dir"], ctx["jar"], cfg)
+    try:
+        place(server, -120.5, -160.5)
+        p1 = server.position()
+        client.chat("/sethome base")
+        docs = mongo_docs()
+        s.check("sethome-writes-mongo-document", "one base document at the player position", docs,
+                len(docs) == 1 and docs[0]["homeName"] == "base" and near([docs[0]["x"], docs[0]["y"], docs[0]["z"]], p1),
+                [client.shot(s, "mongo")])
+        place(server, -180.5, -220.5, 0, 0)
+        client.chat("/sethome base")
+        s.check("duplicate-rejected-by-unique-index", 1, len(mongo_docs()), len(mongo_docs()) == 1)
+        s.check("file-backend-unused", "no homes in sethome.toml", PLAYER_KEY in server.toml_homes(), PLAYER_KEY not in server.toml_homes())
+        client.stop(); server.stop()
+        server, client = session(ctx["server_dir"], ctx["jar"], None)
+        place(server, -300.5, -300.5, 0, 0)
+        client.chat("/home base", 3)
+        s.check("mongo-home-survives-restart", p1, server.position(), near(p1, server.position()))
+        client.chat("/delhome base", 2)
+        s.check("delhome-removes-document", 0, len(mongo_docs()), len(mongo_docs()) == 0)
+    finally:
+        client.stop(); server.stop()
+
+
+def permissions(s, ctx):
+    server, client = session(ctx["server_dir"], ctx["jar"], config())
+    try:
+        server.cmd(f"deop {qalib.PLAYER}")
+        time.sleep(2)
+        server.cmd(f"gamemode survival {qalib.PLAYER}")
+        server.cmd(f"effect give {qalib.PLAYER} minecraft:levitation 1000000 255 true")  # hold still without op rights
+        place(server, -120.5, -160.5)
+        p1 = server.position()
+        client.chat("/sethome base")
+        s.check("non-operator-can-sethome", "base saved", saved(server, "base"), saved(server, "base"), [client.shot(s, "non-op")])
+        place(server, -240.5, -300.5, 0, 0)
+        client.chat("/home base", 3)
+        s.check("non-operator-can-home", p1[:1] + p1[2:], server.position(), near(p1[:1] + p1[2:], [server.position()[0], server.position()[2]]))
+        client.chat("/delhome base", 2)
+        s.check("non-operator-can-delhome", "base absent", saved(server, "base"), not saved(server, "base"))
+        s.check("player-is-not-op", "no ops entry for Dev", "deop executed",
+                "Made Dev no longer a server operator" in server.log())
+    finally:
+        client.stop(); server.stop()
+
+
 SCENARIOS = {"SH-VERSION-SMOKE": smoke, "SH-NAMES": names, "SH-LIMITS": limits, "SH-TELEPORT": teleport,
-             "SH-SQLITE": sqlite, "SH-MIGRATION": migration}
-PENDING = {"SH-MONGODB": "no disposable MongoDB instance provisioned on this runner",
-           "SH-PERMISSIONS": "needs two simultaneous clients and a non-operator account"}
+             "SH-SQLITE": sqlite, "SH-MIGRATION": migration, "SH-MONGODB": mongodb,
+             "SH-PERMISSIONS": permissions}
+PENDING = {}
 
 
 def load_release():
@@ -207,7 +272,10 @@ def main():
     ap.add_argument("--neo", default=DEFAULT_NEO)
     ap.add_argument("--klf", default=DEFAULT_KLF)
     ap.add_argument("--scenarios", default=",".join(SCENARIOS))
+    ap.add_argument("--client-gradle-args", default="", help="extra Gradle args for the dev client, e.g. -Pneo_version=...")
     a = ap.parse_args()
+    import os
+    os.environ["QA_GRADLE_ARGS"] = a.client_gradle_args
     jar = pathlib.Path(a.jar).resolve()
     server_dir = qa_env.HOME / a.neo / "server"
     subprocess.run([sys.executable, str(qalib.SCRIPTS / "provision.py"), a.neo, a.klf], check=True)

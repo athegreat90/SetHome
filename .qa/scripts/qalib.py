@@ -143,7 +143,8 @@ class Client:
             raise RuntimeError("another Minecraft window is open; refusing to drive the wrong game")
         mark = len(self.server.log())
         gradlew = str(ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"))
-        subprocess.Popen([gradlew, "runClientConnect", f"-Pqa_port={self.port}", "--console=plain"], cwd=ROOT,
+        subprocess.Popen([gradlew, "runClientConnect", f"-Pqa_port={self.port}", "--console=plain",
+                          *os.environ.get("QA_GRADLE_ARGS", "").split()], cwd=ROOT,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not self.server.wait_for(rf"{PLAYER}\[/127\.0\.0\.1:\d+\] logged in", mark, timeout):
             return False
