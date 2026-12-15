@@ -10,6 +10,8 @@ named in parentheses.
 ## [Unreleased]
 
 ### Fixed
+- The release tooling now always comes from the workflow's own commit, so a pending or retried older commit is published by
+  the current script instead of its own (possibly broken) copy.
 - Creating the draft release failed with HTTP 422 (`prerelease` "False" is not a boolean): booleans are now sent as
   JSON literals to the GitHub API.
 - Draft assets are uploaded by release id through the uploads API (`gh release upload <tag>` cannot see drafts).

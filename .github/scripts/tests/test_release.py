@@ -482,6 +482,12 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("runtime-qa", text)
         self.assertFalse((ROOT / ".github/actionlint.yaml").exists())
 
+    def test_release_tooling_comes_from_the_workflow_commit_not_the_released_commit(self):
+        text = self.workflows["release-commit.yml"]
+        self.assertGreaterEqual(text.count("ref: ${{ github.sha }}"), 2)
+        for call in re.findall(r"python3 (\S*release\.py) ", text):
+            self.assertEqual(call, ".release-tools/.github/scripts/release.py")
+
     def test_only_the_publish_job_writes_contents(self):
         text = self.workflows["release-commit.yml"]
         publish = text[text.index("  publish:"):]
