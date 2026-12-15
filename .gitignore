@@ -45,3 +45,13 @@ repo/
 skills-lock.json
 ### Python ###
 __pycache__/
+.qa/venv/
+.qa/tasks/
+.qa/results/
+.qa/evidence/
+.qa/queue/
+.qa/agent-output/
+*.pyc
+.scannerwork/
+
+.qa/scripts/*.jar.log

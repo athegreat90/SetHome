@@ -1,6 +1,7 @@
 package de.alexandermora.sethome.command
 
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.arguments.ArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import de.alexandermora.sethome.SetHomeMod
 import de.alexandermora.sethome.data.HomeLocation
@@ -18,13 +19,25 @@ import java.util.*
 
 object HomeCommands {
 
-    fun register(event: RegisterCommandsEvent) {
-        val dispatcher: CommandDispatcher<CommandSourceStack> = event.dispatcher
+    // Minecraft 26.4 builds its client command tree from serializable argument types only and refuses Brigadier's
+    // plain StringArgumentType ("Invalid argument type: string()") while the server loads. Its own StringArgument
+    // does not exist before 26.4, so it is resolved by name; values are still read with StringArgumentType.getString.
+    internal val homeNameArgument: ArgumentType<String> = runCatching {
+        @Suppress("UNCHECKED_CAST")
+        Class.forName("net.minecraft.commands.arguments.StringArgument").getMethod("word").invoke(null)
+            as ArgumentType<String>
+    }.getOrElse { ex ->
+        if (ex !is ClassNotFoundException && ex !is NoSuchMethodException) throw ex
+        StringArgumentType.word()
+    }
 
+    fun register(event: RegisterCommandsEvent) = registerOn(event.dispatcher)
+
+    internal fun registerOn(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
             Commands.literal("sethome")
                 .then(
-                    Commands.argument("name", StringArgumentType.word())
+                    Commands.argument("name", homeNameArgument)
                         .executes { context ->
                             setHome(context.source, StringArgumentType.getString(context, "name"))
                         }
@@ -34,7 +47,7 @@ object HomeCommands {
         dispatcher.register(
             Commands.literal("home")
                 .then(
-                    Commands.argument("name", StringArgumentType.word())
+                    Commands.argument("name", homeNameArgument)
                         .executes { context ->
                             teleportHome(context.source, StringArgumentType.getString(context, "name"))
                         }
@@ -44,7 +57,7 @@ object HomeCommands {
         dispatcher.register(
             Commands.literal("delhome")
                 .then(
-                    Commands.argument("name", StringArgumentType.word())
+                    Commands.argument("name", homeNameArgument)
                         .executes { context ->
                             deleteHome(context.source, StringArgumentType.getString(context, "name"))
                         }

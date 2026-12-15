@@ -1,0 +1,223 @@
+name: Release commit
+
+# Reusable: builds one mainline commit once and publishes exactly those bytes after every gate passed:
+# unit tests, SonarQube Quality Gate and runtime qualification of this artifact (or a verified reuse).
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      reuse_from:
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          # Explicit (also the action default): fail if a committed wrapper jar is not an official one.
+          validate-wrappers: true
+
+      # build runs the tests and writes the JaCoCo XML report.
+      - name: Build with Gradle
+        run: ./gradlew build "-Pmod_version=$VERSION"
+
+      - name: Generate SHA-512 and verify the candidate
+        run: |
+          set -euo pipefail
+          jar="sethome-$VERSION.jar"
+          test -f "build/libs/$jar" || { echo "::error::Expected build/libs/$jar"; exit 1; }
+          mkdir release-assets
+          cp "build/libs/$jar" release-assets/
+          (cd release-assets && sha512sum "$jar" > "$jar.sha512" && sha512sum --check "$jar.sha512")
+          GITHUB_REF=refs/heads/main JAR_DIRECTORY=release-assets python3 .github/scripts/release.py candidate
+
+      - name: Record Sonar metadata
+        run: |
+          jq -n --arg sha "$COMMIT" '{sha: $sha, pr: ""}' > build/sonar-metadata.json
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ inputs.version }}
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Upload Sonar inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-inputs-${{ inputs.version }}
+          path: |
+            build/reports/jacoco/test/jacocoTestReport.xml
+            build/classes/kotlin/main
+            build/sonar-metadata.json
+          if-no-files-found: error
+          retention-days: 3
+
+  # Mandatory gate: nothing is released unless the Quality Gate of this exact commit passes.
+  sonar:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/sonar-scan.yml
+    with:
+      sha: ${{ inputs.sha }}
+      run_id: ${{ github.run_id }}
+      artifact: sonar-inputs-${{ inputs.version }}
+    secrets: inherit
+
+  # Real Minecraft client and server on a self-hosted Windows runner labelled `minecraft-qa`. With no such runner
+  # online the job waits and then fails, which blocks the release (it is retried by the hourly schedule).
+  runtime-qa:
+    needs: build
+    if: inputs.reuse_from == ''
+    runs-on: [self-hosted, windows, minecraft-qa]
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout the qualified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Download the exact candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-${{ inputs.version }}
+          path: release-assets
+
+      - name: Qualify the candidate in a real game
+        shell: bash
+        run: python .qa/scripts/qualify.py --jar "release-assets/sethome-${{ inputs.version }}.jar" --commit "${{ inputs.sha }}" --version "${{ inputs.version }}" --out "sethome-${{ inputs.version }}.qualification.json"
+
+      - name: Upload qualification record and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualification-${{ inputs.version }}
+          path: sethome-${{ inputs.version }}.qualification.json
+          if-no-files-found: error
+
+  # Documentation, dependency-metadata and other commits whose runtime inputs are byte-identical to the last
+  # qualified release carry that qualification forward (verified, never assumed).
+  reuse-qualification:
+    needs: build
+    if: inputs.reuse_from != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_REF: refs/heads/main
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.sha }}
+      REUSE_FROM: ${{ inputs.reuse_from }}
+      JAR_DIRECTORY: release-assets
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Download the candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-${{ inputs.version }}
+          path: release-assets
+
+      - name: Verify the runtime inputs are unchanged and carry the record forward
+        run: python3 .github/scripts/release.py reuse
+
+      - name: Upload qualification record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualification-${{ inputs.version }}
+          path: sethome-${{ inputs.version }}.qualification.json
+          if-no-files-found: error
+
+  # Stages a draft, verifies what was uploaded byte for byte, and only then publishes.
+  publish:
+    needs: [build, sonar, runtime-qa, reuse-qualification]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && needs.sonar.result == 'success' &&
+      (needs.runtime-qa.result == 'success' || needs.reuse-qualification.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_REF: refs/heads/main
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.sha }}
+      JAR_DIRECTORY: release-assets
+      QUALIFICATION: qualification/sethome-${{ inputs.version }}.qualification.json
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-${{ inputs.version }}
+          path: release-assets
+
+      - name: Download qualification record
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qualification-${{ inputs.version }}
+          path: qualification
+
+      - name: Verify SHA-512 before publishing
+        working-directory: release-assets
+        run: sha512sum --check "sethome-$VERSION.jar.sha512"
+
+      # Build provenance for the exact jar being published (GitHub Artifact Attestations).
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/sethome-${{ inputs.version }}.jar
+
+      - name: Create, verify and publish the release
+        run: python3 .github/scripts/release.py publish

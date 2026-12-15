@@ -3,6 +3,8 @@ package de.alexandermora.sethome
 import de.alexandermora.sethome.command.HomeCommands
 import de.alexandermora.sethome.config.SetHomeConfig
 import de.alexandermora.sethome.data.HomeStorageService
+import de.alexandermora.sethome.gametest.SetHomeGameTests
+import net.neoforged.bus.api.IEventBus
 import net.neoforged.fml.ModContainer
 import net.neoforged.fml.common.Mod
 import net.neoforged.fml.config.ModConfig
@@ -14,7 +16,7 @@ import org.slf4j.LoggerFactory
 import java.nio.file.Path
 
 @Mod(SetHomeMod.MOD_ID)
-class SetHomeMod(modContainer: ModContainer) {
+class SetHomeMod(modContainer: ModContainer, modEventBus: IEventBus) {
 
     init {
         modContainer.registerConfig(
@@ -23,6 +25,8 @@ class SetHomeMod(modContainer: ModContainer) {
             Path.of(MOD_ID, "sethome-common.toml").toString()
         )
 
+        modEventBus.addListener(SetHomeGameTests::registerFunctions)
+        modEventBus.addListener(SetHomeGameTests::registerTests)
         NeoForge.EVENT_BUS.addListener(HomeCommands::register)
         NeoForge.EVENT_BUS.addListener(::onServerStarting)
         NeoForge.EVENT_BUS.addListener(::onServerStopping)

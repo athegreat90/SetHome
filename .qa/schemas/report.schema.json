@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["runId", "testId", "agent", "environment", "startedAt", "finishedAt", "checks", "status"],
+  "properties": {
+    "runId": {"type": "string"},
+    "testId": {"type": "string"},
+    "agent": {"type": "string"},
+    "environment": {"type": "object", "required": ["minecraft", "neoforge", "modVersion", "artifactSha512", "player"]},
+    "startedAt": {"type": "string"},
+    "finishedAt": {"type": "string"},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "expected", "actual", "status", "evidence"],
+        "properties": {
+          "id": {"type": "string"},
+          "expected": {"type": "string"},
+          "actual": {"type": "string"},
+          "status": {"enum": ["PASS", "FAIL", "BLOCKED", "NOT_APPLICABLE"]},
+          "evidence": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "status": {"enum": ["PASS", "FAIL", "BLOCKED", "NOT_APPLICABLE"]},
+    "defects": {"type": "array", "items": {"type": "string"}},
+    "blockers": {"type": "array", "items": {"type": "string"}}
+  }
+}

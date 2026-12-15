@@ -1,0 +1,21 @@
+version: 2
+updates:
+  # Keeps the SHA-pinned actions current; each bump is a reviewable pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # Kotlin must stay paired with the version KotlinLangForge bundles, and Minecraft-facing versions are qualified
+  # by hand, so the Gradle ecosystem only proposes test and driver updates.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "org.junit*"
+      - dependency-name: "org.mockito*"
+      - dependency-name: "org.mongodb*"
+      - dependency-name: "org.xerial*"

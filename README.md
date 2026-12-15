@@ -13,13 +13,13 @@ The current source targets:
 
 | Component | Version |
 | --- | --- |
-| Minecraft | 26.1.2 – 26.3 |
-| NeoForge | 26.1.2.109 or newer (built against stable 26.3.0.118) |
-| KotlinLangForge | 2.15.0-k2.4.21-3.1+neoforge or newer compatible release |
+| Minecraft | 26.1.2 – 26.4 |
+| NeoForge | 26.1.2.109 or newer (built against `26.4.0.33-beta`) |
+| KotlinLangForge | 2.20.2-k2.5.0-3.1+neoforge or newer compatible release (older releases refuse Minecraft 26.4) |
 | Java | 25 |
 
 Minecraft, NeoForge, and mod versions are defined in [gradle.properties](gradle.properties). The compile/run
-target is stable NeoForge `26.3.0.118`; the minimum loader version remains independent so older supported
+target is NeoForge `26.4.0.33-beta`, the only 26.4 build published so far (no stable 26.4 exists yet); the minimum loader version remains independent so older supported
 Minecraft installations are not excluded by the newer build target.
 See `MEMORY.md` for the version-compatibility decisions behind this range, including a runtime compatibility
 shim needed for a config-registration API that NeoForge renamed between the loader used for 26.1.2/26.2 and the
@@ -28,10 +28,10 @@ one used for 26.3.
 The mod's source is Kotlin, so the server also needs
 [KotlinLangForge](https://modrinth.com/mod/kotlin-lang-forge) installed alongside SetHome to supply the Kotlin
 runtime — SetHome loads via KotlinLangForge's own `klf` language loader (see `neoforge.mods.toml`), which covers
-Minecraft 26.1.2 through 26.3 with KotlinLangForge `2.15.0-k2.4.21-3.1+neoforge`.
+Minecraft 26.1.2 through 26.4 with KotlinLangForge `2.20.2-k2.5.0-3.1+neoforge`.
 
 1. Set up a NeoForge server using the versions above.
-2. Install [KotlinLangForge](https://modrinth.com/mod/kotlin-lang-forge) (`2.15.0-k2.4.21-3.1+neoforge`) in the
+2. Install [KotlinLangForge](https://modrinth.com/mod/kotlin-lang-forge) (`2.20.2-k2.5.0-3.1+neoforge`) in the
    server's `mods/` directory alongside SetHome.
 3. Obtain the SetHome JAR, or [build it from source](#development).
 4. Place the mod JAR in the server's `mods/` directory.
@@ -53,7 +53,9 @@ All four commands are available to players without operator permissions and must
 Each player manages their own homes.
 
 - Home names are single words without spaces and are normalized to lowercase: `Base` and `base` refer
-  to the same home.
+  to the same home. Names use Minecraft's unquoted-word characters (letters, digits, `_`, `-`, `.`, `+`); other
+  characters such as accents are rejected by the command parser with a generic "trailing data" error (unchanged
+  from earlier releases, found by the independent QA run).
 - Players can save **5 homes by default**. The server owner can change this limit in the configuration.
 - An existing name cannot be overwritten. To move a home, delete it with `/delhome <name>`, then run
   `/sethome <name>` at the new location.
@@ -159,11 +161,10 @@ source file. The setting has no effect in FILE mode or when startup falls back t
 
 Install JDK **25**, clone this repository, and run the included Gradle wrapper from the repository root.
 
-SetHome `3.0.2` is a dependency, build and CI maintenance release; gameplay and the Minecraft compatibility range are unchanged.
-The wrapper pins Gradle **9.9.2** with its official distribution checksum. Kotlin `2.4.21` documents full Gradle
-support only through **9.7.0**. Local 9.9.2 qualification covered compilation, packaging and client/server run
-preparation; packaged-mod startup has not been re-run on 9.9.2, and none of this implies upstream support.
-Kotlin remains paired with the version bundled by KotlinLangForge.
+The wrapper pins Gradle **9.9.4** with its official distribution checksum. Kotlin `2.5.0`'s documented Gradle support
+range was not re-checked for 9.9.4, so the Gradle pin rests on local qualification (compilation, 47 unit tests, packaging and a
+real 26.4 server and client run), not on an upstream guarantee. Kotlin remains paired with the version bundled by
+KotlinLangForge.
 
 On Linux or macOS:
 
@@ -183,6 +184,8 @@ Useful development commands (use `.\gradlew.bat` instead of `./gradlew` on Windo
 
 | Command | Purpose |
 | --- | --- |
+| `./gradlew test` | Run the unit tests and write `build/reports/jacoco/test/jacocoTestReport.xml`. |
+| `./gradlew runClientConnect` | Launch a development client that joins a loopback test server (`127.0.0.1:25580`). |
 | `./gradlew runServer` | Launch a development dedicated server with the mod loaded. |
 | `./gradlew runClient` | Launch a development Minecraft client with the mod loaded. |
 | `./gradlew runData` | Generate resources under `src/generated/resources/`. |
@@ -194,8 +197,8 @@ Useful development commands (use `.\gradlew.bat` instead of `./gradlew` on Windo
 Use a disposable world outside the repository and cloud-synced directories. A successful build does not prove
 that Minecraft loads the mod or that player commands work.
 
-1. Install a dedicated NeoForge `26.3.0.118` server using JDK 25. Put the packaged SetHome JAR and
-   KotlinLangForge `2.20.1-k2.4.21-3.1+neoforge` in its `mods/` directory.
+1. Install a dedicated NeoForge `26.4.0.33-beta` server using JDK 25. Put the packaged SetHome JAR and
+   KotlinLangForge `2.20.2-k2.5.0-3.1+neoforge` in its `mods/` directory.
 2. Read and accept the [Minecraft EULA](https://aka.ms/MinecraftEULA) yourself before enabling `eula=true`.
    In `server.properties`, bind `server-ip=127.0.0.1` and use an available port, for example `server-port=25583`.
    Keep query and RCON disabled.
@@ -212,46 +215,28 @@ that Minecraft loads the mod or that player commands work.
 
 The project development client includes the mod and KLF for development. Separately test with an ordinary
 matching client without SetHome/KLF to verify server-only installation. Before advertising the complete
-compatibility range, repeat packaged-JAR loading and storage checks on Minecraft 26.1.2 and 26.2 as well.
+compatibility range, repeat packaged-JAR loading and storage checks on every advertised Minecraft version; the
+automated scenarios in [docs/qa](docs/qa/AUTONOMOUS_RUNTIME_TESTING.md) do this and
+[the compatibility matrix](docs/qa/COMPATIBILITY_MATRIX.md) records what has actually been verified.
 
-### Publishing a release
+### Releases
 
-There are two release channels, both created by [.github/workflows/release.yml](.github/workflows/release.yml):
+Every commit that lands on `main` gets its own GitHub Release, named `MAJOR.MINOR.PATCH`, with
+`sethome-<version>.jar`, `sethome-<version>.jar.sha512` and a qualification record. Nothing is published anywhere else.
+[.github/workflows/release.yml](.github/workflows/release.yml) runs on every push to `main`, hourly and on demand; it
+reconciles `main` against the existing tags and releases, so a canceled or replaced run never loses a commit.
 
-- **Snapshots.** Every push to `main` that changes code (`src/**`, `build.gradle`, `settings.gradle`,
-  `gradle.properties`, `gradle/**`) publishes a GitHub **pre-release** tagged `<mod_version>-main.<run number>`
-  (for example `3.0.2-main.45`) with the packaged JAR. Snapshots are built with `-Pmod_version=<that version>`, never
-  touch Modrinth and need no version bump. Docs- or CI-only pushes publish nothing. Run the workflow manually
-  (Actions, "Release", Run workflow on `main`) to cut one on demand. Snapshots accumulate; delete old ones by hand.
-- **Stable releases.** A version-changing push to branch `main` publishes to GitHub and Modrinth, as described below.
+- The version is `mod_version` when that is a new, higher number; otherwise the next patch above every version already
+  tagged. Nothing is committed back to `main`.
+- A release is published only after the unit tests, the SonarQube Quality Gate and the runtime qualification of that
+  exact jar pass. Documentation-only commits reuse a previous qualification only when the runtime inputs are
+  byte-identical.
+- Verify a download with `sha512sum --check sethome-<version>.jar.sha512` and
+  `gh attestation verify sethome-<version>.jar --repo <owner>/SetHome`.
 
-**A version-changing push to branch `main` publishes a stable release automatically.** Finish compatibility and
-hands-on qualification before deliberately pushing a stable version change; implementing this workflow does not
-authorize a push or a live release.
-
-1. Qualify the candidate, then change `mod_version` in [gradle.properties](gradle.properties) to a stable SemVer
-   such as `3.0.1`.
-2. When authorized, push to the exact branch `main`.
-   [.github/workflows/release.yml](.github/workflows/release.yml) compares the parsed version before and after
-   the push. An unchanged version or a prerelease `mod_version` produces a snapshot instead, initial
-   branch-creation pushes publish nothing, and invalid versions fail validation.
-3. The workflow builds that exact commit successfully before creating a tag named exactly `mod_version` (no `v`
-   prefix) and a GitHub Release with generated notes. The same packaged JAR is attached to GitHub and passed to
-   [.github/workflows/publish.yml](.github/workflows/publish.yml) for Modrinth, using the existing `MODRINTH_TOKEN`
-   Actions secret. The reusable call is explicit because `GITHUB_TOKEN`-created releases do not trigger another
-   release-event workflow.
-
-Manual GitHub Releases remain supported: use a tag matching that commit's `mod_version`, mark prereleases as
-pre-release, and publish the release. The publishing workflow builds the tag's commit, not the branch head,
-and maps stable releases to Modrinth `release` and prereleases to `beta`.
-
-Release creation and publication are serialized per version without canceling in-flight uploads; unrelated pushes
-and other versions do not share a pending-publication lock. Manual tag builds use release source separately from
-the executing workflow's helper checkout, so legacy tags need not contain the helper.
-Rerun a failed workflow to recover a missing
-upload: matching GitHub releases/assets and matching Modrinth versions are reused, not overwritten or uploaded
-twice. While the Modrinth project is a draft or under review its versions are hidden (HTTP 404), so the existing-version check treats that as "none visible" and Modrinth's own duplicate-version rejection applies. A tag pointing elsewhere or an existing artifact/metadata mismatch fails explicitly; investigate rather
-than moving a released tag. No live Actions or Modrinth publication is verified by the offline tests.
+Details, recovery and the self-hosted runner requirements are in
+[docs/ci/CONTINUOUS_RELEASES.md](docs/ci/CONTINUOUS_RELEASES.md); the SonarQube setup is in
+[docs/ci/SONARQUBE.md](docs/ci/SONARQUBE.md).
 
 ### Resources and licensing
 

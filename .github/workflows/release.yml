@@ -1,105 +1,66 @@
 name: Release
 
+# Every commit that lands on main gets one GitHub release. The plan job reconciles main against the tags and
+# releases that already exist, so a canceled or replaced run never loses a commit: the next run (push, hourly
+# schedule or manual dispatch) finds it still pending and releases it with the same version.
 on:
   push:
-    branches: ['main']
-    # Only code changes cut a snapshot; a stable bump always touches gradle.properties.
-    paths:
-      - 'src/**'
-      - 'build.gradle'
-      - 'settings.gradle'
-      - 'gradle.properties'
-      - 'gradle/**'
+    branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  gate:
+  plan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
-      kind: ${{ steps.version.outputs.kind }}
-      version: ${{ steps.version.outputs.version }}
-      publish: ${{ steps.version.outputs.publish }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout main with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: refs/heads/main
           fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
       - name: Test release automation offline
         run: python3 -m unittest discover -s .github/scripts/tests -v
-      - id: version
-        name: Decide stable release, snapshot or nothing
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: python3 .github/scripts/release.py gate
 
-  build:
-    needs: gate
-    if: needs.gate.outputs.kind != 'none'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: '25'
-          distribution: temurin
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-provider: basic
-      - name: Build
-        env:
-          KIND: ${{ needs.gate.outputs.kind }}
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: |
-          if [ "$KIND" = snapshot ]; then ./gradlew build "-Pmod_version=$VERSION"; else ./gradlew build; fi
-      - id: candidate
-        env:
-          KIND: ${{ needs.gate.outputs.kind }}
-          VERSION: ${{ needs.gate.outputs.version }}
-          COMMIT: ${{ github.sha }}
-        run: python3 .github/scripts/release.py candidate
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-candidate
-          path: ${{ steps.candidate.outputs.jar }}
-          if-no-files-found: error
-
-  create-release:
-    needs: [gate, build]
-    concurrency:
-      group: sethome-release-${{ needs.gate.outputs.version }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-candidate
-          path: candidate
-      - name: Create or verify the exact release and asset
+      - id: plan
+        name: Plan pending mainline commits
         env:
           GH_TOKEN: ${{ github.token }}
-          KIND: ${{ needs.gate.outputs.kind }}
-          VERSION: ${{ needs.gate.outputs.version }}
-          COMMIT: ${{ github.sha }}
-          JAR_DIRECTORY: candidate
-        run: python3 .github/scripts/release.py release
+          GITHUB_REF: refs/heads/main
+        run: python3 .github/scripts/release.py plan
 
-  publish:
-    needs: [gate, create-release]
-    if: needs.gate.outputs.kind == 'stable'
-    uses: ./.github/workflows/publish.yml
+  # One commit at a time, oldest first. A failure stops the chain; the next run resumes at the failed commit.
+  release:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-commit.yml
     with:
-      version: ${{ needs.gate.outputs.version }}
-      commit: ${{ github.sha }}
-      artifact: release-candidate
-    secrets:
-      MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+      sha: ${{ matrix.sha }}
+      version: ${{ matrix.version }}
+      reuse_from: ${{ matrix.reuse_from }}
+    secrets: inherit

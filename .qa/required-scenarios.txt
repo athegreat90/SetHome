@@ -1,0 +1,10 @@
+# Scenarios that must PASS for a release; see docs/qa/TEST_MATRIX.md for the ones not yet automated.
+SH-VERSION-SMOKE
+SH-NAMES
+SH-LIMITS
+SH-TELEPORT
+SH-SQLITE
+SH-MIGRATION
+SH-MONGODB
+SH-PERMISSIONS
+SH-SERVER-ONLY

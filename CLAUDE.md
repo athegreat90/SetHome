@@ -13,9 +13,8 @@ development) — it's user-facing documentation, not a template scaffold, so kee
 same way this file is kept in sync. `TEMPLATE_LICENSE.txt` is the one genuine template leftover still in the repo:
 it's the MIT license covering the *template files themselves* (from `github.com/NeoForged/MDK`), separate from
 SetHome's own "All Rights Reserved" license declared in `gradle.properties`/`neoforge.mods.toml` — this is
-intentional, not stale content to clean up. `img/modrinth/` holds the project icon and gallery screenshots for
-publishing to Modrinth, plus `img/modrinth/PUBLISHING.md` explaining upload order/captions (named to avoid a
-second file called `README.md` in the repo); the root `README.md`'s Screenshots section embeds the same PNGs via
+intentional, not stale content to clean up. `img/modrinth/` holds the project icon and gallery screenshots (the directory name is historical;
+Modrinth publishing was removed in 3.1.0); the root `README.md`'s Screenshots section embeds the PNGs via
 repository-relative links for GitHub.
 
 `CHANGELOG.md` (Keep a Changelog format) records every release; add an entry whenever `mod_version` changes. Entries
@@ -23,16 +22,16 @@ before 3.0.2 were reconstructed from git history.
 
 ## Build and run commands
 
-- `./gradlew build` — compile and package the mod jar (this is what CI runs, see `.github/workflows/build.yml`)
-  on every push/PR. `.github/workflows/release.yml` (`release.py plan`) creates a stable release only when a push to
-  branch `main` changes `mod_version` to a stable SemVer, after building the exact commit; any other push that
-  changes code (`src/**`, Gradle files) or a manual dispatch on `main` creates a GitHub **pre-release snapshot**
-  `<mod_version>-main.<run number>` built with `-Pmod_version=...` that never reaches Modrinth. It explicitly calls reusable
-  `.github/workflows/publish.yml` because `GITHUB_TOKEN`-created releases do not trigger release-event workflows.
-  Manual GitHub Releases still trigger publishing; tools and released sources use separate exact-revision
-  checkouts. Version-scoped locks and identity checks protect retries without dropping unrelated versions.
-  Modrinth publishing uses the existing `MODRINTH_TOKEN` secret; never push a version bump before qualification.
+- `./gradlew build` — compile, test (JUnit + JaCoCo) and package the mod jar. `.github/workflows/build.yml` runs it for
+  pull requests only; `main` is built once per release by `.github/workflows/release.yml`. **Every commit that lands on
+  `main` gets its own GitHub Release** (`MAJOR.MINOR.PATCH`; `mod_version` if new and higher, else the next patch), after
+  tests, the SonarQube Quality Gate and a real-game qualification of the exact jar. There is no Modrinth publication and
+  no snapshot channel. See `docs/ci/CONTINUOUS_RELEASES.md` before touching `release.py` or the workflows, and never
+  delete `.github/release-policy` (it is the adoption marker). Do not push or merge without the owner's approval.
+- **Before every commit the SonarQube gate runs** (`git config core.hooksPath .githooks`; needs `SONAR_TOKEN`; see
+  `docs/ci/SONARQUBE.md`). Never bypass it with `--no-verify`.
 - `./gradlew runClient` — launch a Minecraft client with the mod loaded
+- `./gradlew runClientConnect` — dev client (user `Dev`) that joins `127.0.0.1:25580`, used by the runtime QA
 - `./gradlew runServer` — launch a dedicated server with the mod loaded
 - `./gradlew runGameTestServer` — run the gametest server harness
 - `./gradlew runData` — run the NeoForge data generator (outputs to `src/generated/resources/`, using
@@ -42,10 +41,9 @@ before 3.0.2 were reconstructed from git history.
 
 On Windows PowerShell, use `.\gradlew.bat` in place of `./gradlew` for every command above.
 
-The Gradle wrapper is pinned to 9.9.2 with its official distribution SHA-256. Kotlin 2.4.21 documents full
-support only through Gradle 9.7.0. Local 9.9.2 qualification covered compilation, packaging and client/server run
-preparation (packaged-mod startup is not yet re-run on 9.9.2), not an upstream compatibility
-guarantee. Check Kotlin and ModDevGradle compatibility and repeat qualification when changing the wrapper.
+The Gradle wrapper is pinned to 9.9.4 with its official distribution SHA-256. Kotlin 2.5.0's documented Gradle
+support range was not re-checked for 9.9.4, so the pin rests on local qualification (compilation, unit tests, packaging and a
+real 26.4 server and client run), not an upstream compatibility guarantee. Check Kotlin and ModDevGradle compatibility and repeat qualification when changing the wrapper.
 Keep Kotlin paired with KotlinLangForge.
 
 The build/release/publish workflows pin external Actions to immutable release commit SHAs with version
@@ -57,12 +55,16 @@ auto-provision the JDK 25 toolchain `build.gradle` requests, even on a machine w
 version — useful for local dev. CI (`.github/workflows/build.yml`) provisions JDK 25 directly via
 `actions/setup-java`, matching the project's toolchain requirement (see the JDK 25 note further down).
 
-There is no Kotlin unit-test suite (`src/test` is absent) or Gradle lint task beyond normal compilation.
-Release automation has offline Python standard-library tests: on Windows, run
-`python -m unittest discover -s .github\scripts\tests -v` (use `/` separators on Linux/macOS).
-CI runs these tests on pushes and pull requests. They do not perform live GitHub or Modrinth writes.
-`./gradlew runGameTestServer` is configured, but this repo currently defines no actual GameTests, so — like a
-successful `build` — a successful run there doesn't verify mod loading or behavior either.
+Unit tests live in `src/test/kotlin` (JUnit 6 with the real FILE and SQLite backends in temporary directories, the real
+config spec through `ConfigFixture`, and Mockito only to stand in for FancyModLoader's `ModContainer`); the JaCoCo XML
+report is `build/reports/jacoco/test/jacocoTestReport.xml`. HomeCommands and MongoDB are covered by the runtime QA, not
+by unit tests. Release automation has offline Python tests (`python -m unittest discover -s .github\scripts\tests -v`).
+`./gradlew runGameTestServer` runs two GameTests (`gametest/SetHomeGameTests.kt`: save/delete and name normalization/duplicates through the real command tree with a mock player). They are registered through `RegisterGameTestsEvent` on the mod event bus, which is why `SetHomeMod`'s constructor also takes `IEventBus`; NeoForge only enables them for the `sethome` namespace in that run.
+
+**Gameplay changes must be validated autonomously on a real server and client** (`docs/qa/AUTONOMOUS_RUNTIME_TESTING.md`,
+`.qa/scripts/qualify.py`): a green build or unit tests never replaces it, and the owner is not asked to type commands,
+restart servers or take screenshots. Unattended release qualification needs a self-hosted `minecraft-qa` runner; without
+it releases stay unpublished by design.
 
 The mod's source is 100% Kotlin (`src/main/kotlin/`, no `src/main/java/` directory exists — `compileJava`
 legitimately runs as `NO-SOURCE`). `compileKotlin` is the task that actually compiles the mod.
@@ -85,9 +87,10 @@ changes.
 - `minecraft_version`, `neo_version`, `mod_id`, `mod_version`, etc. live in `gradle.properties` and are injected
   into `src/main/templates/META-INF/neoforge.mods.toml` at build time via the `generateModMetadata` Gradle task
   (placeholders like `${mod_id}` are expanded from the matching Gradle property).
-- The mod declares support for Minecraft `26.1.2` through `26.3` inclusive via
-  `minecraft_version_range=[26.1.2,26.4)` in `gradle.properties`. The compile/run target `neo_version` is
-  pinned to stable NeoForge `26.3.0.118`. Keep the independently declared minimum loader version unchanged
+- The mod declares support for Minecraft `26.1.2` through `26.4` (all patches) via
+  `minecraft_version_range=[26.1.2,26.5)` in `gradle.properties`; only versions listed as verified in
+  `docs/qa/COMPATIBILITY_MATRIX.md` have runtime evidence. The compile/run target `neo_version` is
+  pinned to NeoForge `26.4.0.33-beta` (no stable 26.4 exists yet). Keep the independently declared minimum loader version unchanged
   unless runtime qualification requires a deliberate compatibility change.
 - `neo_version` and `neo_version_range` are deliberately separate properties: `neo_version` is the single exact
   NeoForge artifact ModDevGradle compiles and runs against, while `neo_version_range` is the floor for the
@@ -112,14 +115,14 @@ changes.
   serialization classes. Unlike a normal mod dependency, this is declared via `neoforge.mods.toml`'s top-level
   `modLoader="klf"` / `loaderVersion="[1,)"` — **not** a `[[dependencies.sethome]]` entry — because a standard
   FML dependency version check against KLF's full artifact version string
-  (`kotlinlangforge_version` in `gradle.properties`, e.g. `2.20.1-k2.4.21-3.1+neoforge`) does not work: confirmed
+  (`kotlinlangforge_version` in `gradle.properties`, e.g. `2.20.2-k2.5.0-3.1+neoforge`) does not work: confirmed
   by testing, FML reports the installed version as `[MISSING]` (unparseable as a plain Maven version) even when
   the range matches exactly. The `loaderVersion` instead checks KLF's own small "language provider version"
-  (`3.1` for this release). The Kotlin Gradle plugin version in `build.gradle` (currently `2.4.21`, a literal —
+  (`3.1` for this release). The Kotlin Gradle plugin version in `build.gradle` (currently `2.5.0`, a literal —
   the `plugins {}` block can't reference a property) is deliberately pinned to match the Kotlin version KLF
   bundles; bump both together, never independently, and re-check KLF's Minecraft/NeoForge support range on each
   bump. This replaced an earlier dependency on "Kotlin for Forge" (KFF, `thedarkcolour`), which didn't support
-  this project's `minecraft_version=26.3` pin — see `MEMORY.md` for that history and the full KLF investigation.
+  this project's `minecraft_version=26.3` pin (since 3.1.0 the pin is 26.4) — see `MEMORY.md` for that history and the full KLF investigation.
   KLF is declared as a plain `implementation` dependency rather than `jarJar`: this keeps it off the packaged mod
   jar (only `jarJar`-wrapped dependencies get embedded) while still letting ModDevGradle's dev runs
   (`runClient`/`runServer`/`runGameTestServer`) pick it up as an installed mod.
