@@ -1,0 +1,5 @@
+#!/bin/sh
+# Enable once per clone: git config core.hooksPath .githooks
+# Blocks the commit unless the SonarQube Quality Gate passes. Do not bypass with --no-verify.
+root="$(git rev-parse --show-toplevel)"
+exec python "$root/.qa/scripts/sonar_local.py"
