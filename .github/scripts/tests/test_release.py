@@ -1,490 +1,467 @@
+import hashlib
 import importlib.util
-from contextlib import chdir
-import io
 import json
+import os
 import re
-import shutil
 import subprocess
+import tempfile
 import unittest
-from urllib.error import HTTPError
-import uuid
+import zipfile
 from pathlib import Path
-from unittest.mock import Mock, patch
-
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("release", ROOT / ".github/scripts/release.py")
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
-SHA = "a" * 40
-BEFORE = "b" * 40
 
 
-class GateTests(unittest.TestCase):
-    def gate(self, old="1.0.0", new="2.0.0", **kwargs):
-        read = Mock(side_effect=[f"mod_version={old}\n", f"mod_version={new}\n"])
-        result = release.gate(kwargs.get("ref", "refs/heads/main"),
-                              kwargs.get("before", BEFORE), SHA, read)
-        return result, read
+def sha(n):
+    return f"{n:040x}"
 
-    def test_changed_stable(self):
-        result, read = self.gate()
-        self.assertEqual(result, "2.0.0")
-        self.assertEqual(read.call_args_list[0].args, (BEFORE,))
-        self.assertEqual(read.call_args_list[1].args, (SHA,))
 
-    def test_unchanged(self):
-        self.assertIsNone(self.gate(new="1.0.0")[0])
+def published(tag):
+    return {"tag_name": tag, "draft": False, "assets": []}
 
-    def test_comment_only(self):
-        read = Mock(side_effect=["mod_version=1.0.0\n", "# new comment\nmod_version = 1.0.0\n"])
-        self.assertIsNone(release.gate("refs/heads/main", BEFORE, SHA, read))
 
-    def test_prerelease_skips(self):
-        self.assertIsNone(self.gate(new="2.0.0-RC1")[0])
+def draft(tag, target=""):
+    return {"tag_name": tag, "draft": True, "target_commitish": target, "assets": []}
 
-    def test_invalid_versions_fail(self):
-        for version in ["02.0.0", "2.0", "v2.0.0", "2.0.0; touch bad", "", "2.0.0-01"]:
-            with self.subTest(version=version), self.assertRaises(ValueError):
-                self.gate(new=version)
 
-    def test_initial_and_wrong_branch_never_read(self):
-        for args in [{"before": "0" * 40}, {"ref": "refs/heads/26"}, {"ref": "refs/heads/mainline"},
-                     {"ref": "refs/pull/26/merge"}]:
-            result, read = self.gate(**args)
-            self.assertIsNone(result)
-            read.assert_not_called()
+class FakeRepo:
+    """Mainline commits, oldest first, each with its mod_version and runtime inputs."""
 
-    def test_gate_branch_matches_workflow_trigger(self):
-        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("branches: ['main']", workflow)
-        self.assertEqual(self.gate()[0], "2.0.0")
+    def __init__(self, versions, tags=None, digests=None):
+        self.versions = versions
+        self.shas = [sha(i + 1) for i in range(len(versions))]
+        self._tags = tags or {}
+        self.digests = digests or {}
 
-    def test_duplicate_property_rejected(self):
+    def mainline(self, tip):
+        return list(self.shas)
+
+    def read(self, commit_sha, path):
+        return f"mod_version={self.versions[self.shas.index(commit_sha)]}\n"
+
+    def tags(self):
+        return dict(self._tags)
+
+    def runtime_digest(self, commit_sha):
+        return self.digests.get(commit_sha, "same")
+
+
+def run_plan(repo, releases=(), qualified=None):
+    return release.plan(repo, repo.shas[-1], list(releases), lambda tag: (qualified or {}).get(tag))
+
+
+class AllocationTests(unittest.TestCase):
+    def test_initial_release_uses_new_mod_version(self):
+        self.assertEqual(run_plan(FakeRepo(["3.1.0"], tags={"3.0.2": sha(99)}))[0]["version"], "3.1.0")
+
+    def test_unchanged_mod_version_increments_patch(self):
+        repo = FakeRepo(["3.1.0", "3.1.0", "3.1.0"])
+        self.assertEqual([p["version"] for p in run_plan(repo)], ["3.1.0", "3.1.1", "3.1.2"])
+
+    def test_explicit_minor_then_patch(self):
+        repo = FakeRepo(["3.1.0", "3.1.0", "3.2.0", "3.2.0"])
+        self.assertEqual([p["version"] for p in run_plan(repo)], ["3.1.0", "3.1.1", "3.2.0", "3.2.1"])
+
+    def test_explicit_major(self):
+        repo = FakeRepo(["3.1.0", "4.0.0", "4.0.0"])
+        self.assertEqual([p["version"] for p in run_plan(repo)], ["3.1.0", "4.0.0", "4.0.1"])
+
+    def test_never_decrements_when_mod_version_lags_behind(self):
+        repo = FakeRepo(["3.1.0"], tags={"3.4.2": sha(99)})
+        self.assertEqual(run_plan(repo)[0]["version"], "3.4.3")
+
+    def test_reserved_draft_version_is_not_reused_for_another_commit(self):
+        repo = FakeRepo(["3.1.0"])
+        self.assertEqual(run_plan(repo, [draft("3.1.0", sha(99))])[0]["version"], "3.1.1")
+
+    def test_prerelease_and_non_semver_tags_are_ignored(self):
+        repo = FakeRepo(["3.1.0"])
+        self.assertEqual(run_plan(repo, [published("3.1.0-main.4"), published("nightly")])[0]["version"], "3.1.0")
+
+    def test_invalid_mod_version_is_rejected(self):
         with self.assertRaises(ValueError):
-            release.version_property("mod_version=1.0.0\nmod_version=2.0.0")
+            run_plan(FakeRepo(["3.1.0-rc1"]))
 
-    def test_stable_build_metadata(self):
-        self.assertEqual(self.gate(new="2.0.0+build.1")[0], "2.0.0+build.1")
-
-
-class PlanTests(unittest.TestCase):
-    def plan(self, old="1.0.0", new="1.0.0", ref="refs/heads/main", event="push", before=BEFORE, run="7"):
-        read = Mock(side_effect=[f"mod_version={old}\n", f"mod_version={new}\n"])
-        return release.plan(ref, event, before, SHA, read, run), read
-
-    def test_version_bump_is_stable_and_wins_over_snapshot(self):
-        self.assertEqual(self.plan(new="2.0.0")[0], ("stable", "2.0.0"))
-
-    def test_code_push_without_bump_is_snapshot(self):
-        self.assertEqual(self.plan()[0], ("snapshot", "1.0.0-main.7"))
-
-    def test_prerelease_bump_is_snapshot_and_metadata_is_dropped(self):
-        self.assertEqual(self.plan(new="2.0.0-RC1")[0], ("snapshot", "2.0.0-RC1-main.7"))
-        self.assertEqual(self.plan(old="1.0.0+b.1", new="1.0.0+b.1")[0], ("snapshot", "1.0.0-main.7"))
-
-    def test_manual_dispatch_is_snapshot_without_a_before_commit(self):
-        read = Mock(return_value="mod_version=1.0.0\n")
-        result = release.plan("refs/heads/main", "workflow_dispatch", "", SHA, read, "9")
-        self.assertEqual(result, ("snapshot", "1.0.0-main.9"))
-        read.assert_called_once_with(SHA)
-
-    def test_initial_push_and_other_refs_release_nothing(self):
-        for args in [{"before": "0" * 40}, {"ref": "refs/heads/26"}, {"ref": "refs/pull/1/merge"},
-                     {"ref": "refs/heads/feature", "event": "workflow_dispatch"}]:
-            with self.subTest(args=args):
-                result, read = self.plan(**args)
-                self.assertEqual(result, ("none", ""))
-                read.assert_not_called()
-
-    def test_invalid_run_number_or_version_fails(self):
-        with self.assertRaises(ValueError):
-            self.plan(run="abc")
-        with self.assertRaises(ValueError):
-            self.plan(old="1.0.0", new="v1")
-
-    def test_snapshot_match_requires_the_current_mod_version(self):
-        self.assertTrue(release.is_snapshot_of("1.0.0-main.7", "1.0.0"))
-        self.assertTrue(release.is_snapshot_of("1.0.0-main.7", "1.0.0+b.1"))
-        for version in ["1.0.0", "1.0.1-main.7", "1.0.0-main.x", "1.0.0-main.7.1", "1.0.0-rc.7"]:
-            self.assertFalse(release.is_snapshot_of(version, "1.0.0"), version)
+    def test_every_commit_kind_gets_a_release(self):
+        # Documentation, dependency and configuration commits are indistinguishable to the planner on purpose.
+        self.assertEqual(len(run_plan(FakeRepo(["3.1.0"] * 4))), 4)
 
 
-class ReleaseTests(unittest.TestCase):
+class ReconciliationTests(unittest.TestCase):
+    def test_published_commits_are_skipped_and_the_rest_resume_in_order(self):
+        repo = FakeRepo(["3.1.0"] * 3, tags={"3.1.0": sha(1)})
+        pending = run_plan(repo, [published("3.1.0")])
+        self.assertEqual([(p["sha"], p["version"]) for p in pending], [(sha(2), "3.1.1"), (sha(3), "3.1.2")])
+
+    def test_everything_released_means_nothing_to_do(self):
+        repo = FakeRepo(["3.1.0"] * 2, tags={"3.1.0": sha(1), "3.1.1": sha(2)})
+        self.assertEqual(run_plan(repo, [published("3.1.0"), published("3.1.1")]), [])
+
+    def test_overlapping_runs_plan_identically(self):
+        repo = FakeRepo(["3.1.0"] * 3)
+        self.assertEqual(run_plan(repo), run_plan(repo))
+
+    def test_canceled_run_is_recovered_by_the_next_plan_with_the_same_versions(self):
+        repo = FakeRepo(["3.1.0"] * 3, tags={"3.1.0": sha(1)})
+        first = run_plan(repo, [published("3.1.0")])
+        repo._tags["3.1.1"] = sha(2)  # the canceled run got as far as tagging commit 2
+        again = run_plan(repo, [published("3.1.0")])
+        self.assertEqual([p["version"] for p in again], [p["version"] for p in first])
+
+    def test_existing_tag_without_release_is_recovered_not_reallocated(self):
+        repo = FakeRepo(["3.1.0"] * 2, tags={"3.1.0": sha(1)})
+        self.assertEqual(run_plan(repo)[0], {"sha": sha(1), "version": "3.1.0", "reuse_from": ""})
+
+    def test_existing_draft_for_the_same_commit_is_recovered(self):
+        repo = FakeRepo(["3.1.0"])
+        self.assertEqual(run_plan(repo, [draft("3.1.0", sha(1))])[0]["version"], "3.1.0")
+
+    def test_two_published_releases_on_one_commit_is_a_conflict(self):
+        repo = FakeRepo(["3.1.0"], tags={"3.1.0": sha(1), "3.1.1": sha(1)})
+        with self.assertRaises(release.Conflict):
+            run_plan(repo, [published("3.1.0"), published("3.1.1")])
+
+    def test_two_unpublished_versions_on_one_commit_is_a_conflict(self):
+        repo = FakeRepo(["3.1.0"], tags={"3.1.0": sha(1), "3.1.1": sha(1)})
+        with self.assertRaises(release.Conflict):
+            run_plan(repo)
+
+    def test_reuse_only_when_runtime_inputs_match_a_qualified_release(self):
+        repo = FakeRepo(["3.1.0"] * 3, tags={"3.1.0": sha(1)},
+                        digests={sha(1): "A", sha(2): "A", sha(3): "B"})
+        pending = run_plan(repo, [published("3.1.0")], qualified={"3.1.0": "A"})
+        self.assertEqual([p["reuse_from"] for p in pending], ["3.1.0", ""])
+
+    def test_no_reuse_without_a_previous_qualification(self):
+        repo = FakeRepo(["3.1.0"] * 2, tags={"3.1.0": sha(1)})
+        self.assertEqual(run_plan(repo, [published("3.1.0")])[0]["reuse_from"], "")
+
+
+class RealGitTests(unittest.TestCase):
     def setUp(self):
-        self.jar = Mock(spec=Path)
-        self.jar.name = "sethome-2.0.0.jar"
-        self.jar.read_bytes.return_value = b"candidate"
-        self.jar.__str__ = Mock(return_value="candidate.jar")
-        self.gh = Mock()
-        self.gh.api.side_effect = self.api
-        self.tag = None
-        self.existing = None
-        self.asset = b"candidate"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self.addCleanup(self.tmp.cleanup)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+        self.git("config", "commit.gpgsign", "false")
 
-    def api(self, endpoint):
-        if "/commits/" in endpoint:
-            return self.tag
-        return self.existing
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.root, *args], text=True).strip()
 
-    def ensure(self):
-        return release.ensure_release("owner/repo", "2.0.0", SHA, self.jar, self.gh)
+    def commit(self, files, message):
+        for name, text in files.items():
+            path = Path(self.root, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
 
-    def test_new_release(self):
-        self.ensure()
-        args = self.gh.run.call_args_list[0].args[0]
-        self.assertIn("--generate-notes", args)
-        self.assertIn(SHA, args)
-        self.assertIn("candidate.jar", args)
-        self.assertIn("refs%2Ftags%2F2.0.0", self.gh.api.call_args_list[0].args[0])
-        self.gh.create_tag.assert_called_once_with("2.0.0", SHA)
+    def test_only_commits_since_the_policy_marker_are_released(self):
+        self.commit({"gradle.properties": "mod_version=3.0.2\n"}, "old")
+        first = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\n"}, "adopt")
+        second = self.commit({"README.md": "docs"}, "docs")
+        repo = release.Repo(self.root)
+        self.assertEqual(repo.mainline(second), [first, second])
 
-    def test_snapshot_creates_a_prerelease(self):
-        release.ensure_release("owner/repo", "2.0.0-main.7", SHA, self.jar, self.gh, prerelease=True)
-        args = self.gh.run.call_args.args[0]
-        self.assertIn("--prerelease", args)
-        self.assertIn("2.0.0-main.7", args)
-        self.gh.create_tag.assert_called_once_with("2.0.0-main.7", SHA)
-        self.assertNotIn("--prerelease", self.new_stable_args())
+    def test_merged_feature_commits_are_not_released_individually(self):
+        base = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\n"}, "adopt")
+        self.git("checkout", "-q", "-b", "feature")
+        self.commit({"a.txt": "1"}, "feature one")
+        self.commit({"a.txt": "2"}, "feature two")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "--no-ff", "-q", "-m", "merge feature", "feature")
+        merge = self.git("rev-parse", "HEAD")
+        self.assertEqual(release.Repo(self.root).mainline(merge), [base, merge])
 
-    def new_stable_args(self):
-        self.gh.run.reset_mock()
-        self.ensure()
-        return self.gh.run.call_args.args[0]
+    def test_runtime_digest_ignores_docs_and_mod_version_but_not_code(self):
+        a = self.commit({release.POLICY_MARKER: "x", "gradle.properties": "mod_version=3.1.0\nx=1\n",
+                         "src/Main.kt": "1"}, "a")
+        b = self.commit({"README.md": "docs", "gradle.properties": "mod_version=3.1.1\nx=1\n"}, "b")
+        c = self.commit({"src/Main.kt": "2"}, "c")
+        d = self.commit({"gradle.properties": "mod_version=3.1.1\nx=2\n"}, "d")
+        repo = release.Repo(self.root)
+        self.assertEqual(repo.runtime_digest(a), repo.runtime_digest(b))
+        self.assertNotEqual(repo.runtime_digest(b), repo.runtime_digest(c))
+        self.assertNotEqual(repo.runtime_digest(c), repo.runtime_digest(d))
 
-    def test_version_kind_must_match_release_kind(self):
+
+def make_candidate(directory, version="3.1.0", metadata_version=None, corrupt_checksum=False):
+    jar = Path(directory, release.jar_name(version))
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr("META-INF/neoforge.mods.toml", f'version="{metadata_version or version}"\n')
+    data = jar.read_bytes()
+    text = release.checksum_text(version, data)
+    Path(directory, f"{jar.name}.sha512").write_text(("0" * 128 + text[128:]) if corrupt_checksum else text)
+    return data
+
+
+class CandidateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_valid_candidate_yields_jar_and_checksum(self):
+        make_candidate(self.tmp.name)
+        self.assertEqual(sorted(release.read_candidate(self.tmp.name, "3.1.0")),
+                         ["sethome-3.1.0.jar", "sethome-3.1.0.jar.sha512"])
+
+    def test_missing_artifact(self):
+        with self.assertRaises(FileNotFoundError):
+            release.read_candidate(self.tmp.name, "3.1.0")
+
+    def test_checksum_mismatch(self):
+        make_candidate(self.tmp.name, corrupt_checksum=True)
+        with self.assertRaisesRegex(ValueError, "SHA-512"):
+            release.read_candidate(self.tmp.name, "3.1.0")
+
+    def test_embedded_version_must_match(self):
+        make_candidate(self.tmp.name, metadata_version="3.0.9")
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            release.read_candidate(self.tmp.name, "3.1.0")
+
+
+class QualificationTests(unittest.TestCase):
+    ok = {"status": "PASS", "sha": sha(1), "version": "3.1.0", "jar_sha512": "j", "runtime_digest": "d",
+          "scenarios": [{"id": "SH-COMMANDS", "status": "PASS"}]}
+
+    def check(self, **changes):
+        release.check_qualification({**self.ok, **changes}, "3.1.0", sha(1), "j", "d")
+
+    def test_matching_pass_record_is_accepted(self):
+        self.check()
+
+    def test_failed_or_missing_status_blocks(self):
+        for status in ("FAIL", "BLOCKED", None):
+            with self.assertRaises(release.Blocked):
+                self.check(status=status)
+
+    def test_record_for_another_artifact_or_commit_blocks(self):
+        for key in ("sha", "version", "jar_sha512", "runtime_digest"):
+            with self.assertRaises(release.Blocked, msg=key):
+                self.check(**{key: "other"})
+
+    def test_pass_without_scenarios_blocks(self):
+        with self.assertRaises(release.Blocked):
+            self.check(scenarios=[])
+
+    def test_reuse_requires_identical_runtime_inputs(self):
+        record = release.reuse_record(self.ok, "3.1.1", sha(2), "j2", "d", "3.1.0")
+        self.assertEqual((record["reused_from"], record["version"], record["jar_sha512"]), ("3.1.0", "3.1.1", "j2"))
+        release.check_qualification(record, "3.1.1", sha(2), "j2", "d")
+        with self.assertRaises(release.Blocked):
+            release.reuse_record(self.ok, "3.1.1", sha(2), "j2", "changed", "3.1.0")
+        with self.assertRaises(release.Blocked):
+            release.reuse_record({**self.ok, "status": "FAIL"}, "3.1.1", sha(2), "j2", "d", "3.1.0")
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.tags, self.items, self.assets, self.next_id = {}, {}, {}, 1
+        self.fail_upload_at = None
+        self.uploads = 0
+        self.log = []
+
+    def releases(self):
+        return [self.view(item) for item in self.items.values()]
+
+    def view(self, item):
+        return {**item, "assets": [{"id": i, "name": n} for i, (n, _) in
+                                   ((i, self.assets[i]) for i in item["asset_ids"])]}
+
+    def tag_commit(self, version):
+        return self.tags.get(version)
+
+    def create_tag(self, version, sha_):
+        self.tags[version] = sha_
+        self.log.append(("tag", version))
+
+    def create_draft(self, version, sha_, notes):
+        item = {"id": self.next_id, "tag_name": version, "draft": True, "target_commitish": sha_, "asset_ids": []}
+        self.items[self.next_id] = item
+        self.next_id += 1
+        self.log.append(("draft", version))
+        return self.view(item)
+
+    def upload(self, rel, name, data):
+        self.uploads += 1
+        if self.fail_upload_at == self.uploads:
+            raise RuntimeError("network failure")
+        self.assets[self.next_id] = (name, data)
+        self.items[rel["id"]]["asset_ids"].append(self.next_id)
+        self.next_id += 1
+
+    def download(self, asset_id):
+        return self.assets[asset_id][1]
+
+    def delete_asset(self, asset_id):
+        for item in self.items.values():
+            if asset_id in item["asset_ids"]:
+                item["asset_ids"].remove(asset_id)
+        del self.assets[asset_id]
+
+    def release(self, release_id):
+        return self.view(self.items[release_id])
+
+    def publish(self, release_id):
+        self.items[release_id]["draft"] = False
+        self.log.append(("publish", self.items[release_id]["tag_name"]))
+
+
+EXPECTED = {"sethome-3.1.0.jar": b"jar", "sethome-3.1.0.jar.sha512": b"sum",
+            "sethome-3.1.0.qualification.json": b"{}"}
+
+
+class PublishTests(unittest.TestCase):
+    def test_creates_tag_draft_assets_and_publishes_last(self):
+        gh = FakeGitHub()
+        self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
+        self.assertEqual([step for step, _ in gh.log], ["tag", "draft", "publish"])
+        self.assertEqual(gh.tags, {"3.1.0": sha(1)})
+        self.assertEqual(sorted(name for name, _ in gh.assets.values()), sorted(EXPECTED))
+
+    def test_published_release_with_verified_assets_is_skipped(self):
+        gh = FakeGitHub()
+        release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
+        self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "already-published")
+        self.assertEqual(len(gh.items), 1)
+
+    def test_published_release_with_different_bytes_is_a_conflict_and_untouched(self):
+        gh = FakeGitHub()
+        release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
+        with self.assertRaises(release.Conflict):
+            release.ensure_release(gh, "3.1.0", sha(1), {**EXPECTED, "sethome-3.1.0.jar": b"other"}, "notes")
+        self.assertFalse(gh.items[1]["draft"])
+
+    def test_tag_on_another_commit_is_never_moved(self):
+        gh = FakeGitHub()
+        gh.tags["3.1.0"] = sha(9)
+        with self.assertRaises(release.Conflict):
+            release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
+        self.assertEqual(gh.tags["3.1.0"], sha(9))
+
+    def test_partial_upload_leaves_a_draft_and_retry_completes_it_without_duplicates(self):
+        gh = FakeGitHub()
+        gh.fail_upload_at = 2
+        with self.assertRaises(RuntimeError):
+            release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
+        self.assertTrue(gh.items[1]["draft"])
+        gh.fail_upload_at = None
+        self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
+        self.assertEqual(len(gh.items), 1)
+        self.assertEqual(sorted(name for name, _ in gh.assets.values()), sorted(EXPECTED))
+
+    def test_draft_with_a_corrupt_asset_is_repaired_before_publishing(self):
+        gh = FakeGitHub()
+        gh.create_tag("3.1.0", sha(1))
+        rel = gh.create_draft("3.1.0", sha(1), "")
+        gh.upload(rel, "sethome-3.1.0.jar", b"corrupt")
+        self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
+        self.assertIn(b"jar", [data for _, data in gh.assets.values()])
+        self.assertNotIn(b"corrupt", [data for _, data in gh.assets.values()])
+
+    def test_draft_with_an_unexpected_asset_is_a_conflict(self):
+        gh = FakeGitHub()
+        gh.create_tag("3.1.0", sha(1))
+        gh.upload(gh.create_draft("3.1.0", sha(1), ""), "surprise.bin", b"?")
+        with self.assertRaises(release.Conflict):
+            release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
+        self.assertTrue(gh.items[1]["draft"])
+
+    def test_failed_publication_is_retried_by_the_next_run(self):
+        gh = FakeGitHub()
+        with patch.object(gh, "publish", side_effect=RuntimeError("api down")):
+            with self.assertRaises(RuntimeError):
+                release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes")
+        self.assertEqual(release.ensure_release(gh, "3.1.0", sha(1), EXPECTED, "notes"), "published")
+        self.assertEqual(len(gh.items), 1)
+
+
+class GuardTests(unittest.TestCase):
+    def test_only_main_may_release(self):
+        for ref in ("refs/heads/feature/x", "refs/pull/1/merge", "refs/tags/3.1.0", None):
+            env = {"GITHUB_REPOSITORY": "o/r"}
+            if ref:
+                env["GITHUB_REF"] = ref
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(release.Conflict):
+                release.main("plan")
+
+    def test_commit_and_version_validation(self):
         with self.assertRaises(ValueError):
-            release.ensure_release("owner/repo", "2.0.0", SHA, self.jar, self.gh, prerelease=True)
+            release.commit("abc")
         with self.assertRaises(ValueError):
-            release.ensure_release("owner/repo", "2.0.0-main.7", SHA, self.jar, self.gh)
-        self.gh.run.assert_not_called()
-
-    def test_snapshot_never_reuses_a_stable_release(self):
-        self.tag = {"sha": SHA}
-        self.existing = {"tag_name": "2.0.0-main.7", "draft": False, "prerelease": False, "assets": []}
+            release.mod_version("mod_version=1.0\n")
         with self.assertRaises(ValueError):
-            release.ensure_release("owner/repo", "2.0.0-main.7", SHA, self.jar, self.gh, prerelease=True)
-        self.gh.run.assert_not_called()
+            release.mod_version("a=1\n")
 
-    def test_tag_collision_does_not_create_release(self):
-        self.gh.create_tag.side_effect = subprocess.CalledProcessError(1, "gh")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.ensure()
-        self.gh.run.assert_not_called()
+    def test_release_notes_list_changes_and_verification(self):
+        class Notes(FakeRepo):
+            def read(self, commit_sha, path):
+                return ("minecraft_version_range=[26.1.2,26.5)\nneo_version_range=[26.1.2.109,)\n"
+                        "kotlinlangforge_version=2.20.2-k2.5.0-3.1+neoforge\n")
 
-    def test_existing_exact_tag_creates_release_without_moving_tag(self):
-        self.tag = {"sha": SHA}
-        self.ensure()
-        self.assertIn("--verify-tag", self.gh.run.call_args.args[0])
-        self.gh.create_tag.assert_not_called()
+            def subjects(self, previous, commit_sha):
+                return ["docs: update readme"]
 
-    def test_github_write_failure_propagates(self):
-        self.gh.run.side_effect = subprocess.CalledProcessError(1, "gh")
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.ensure()
-
-    def test_exact_existing_release_no_duplicate(self):
-        self.tag = {"sha": SHA}
-        self.existing = {"tag_name": "2.0.0", "draft": False, "prerelease": False,
-                         "assets": [{"name": self.jar.name}]}
-        self.gh.download.return_value = self.asset
-        self.ensure()
-        self.gh.run.assert_not_called()
-
-    def test_wrong_commit_tag_fails_without_write(self):
-        self.tag = {"sha": BEFORE}
-        with self.assertRaises(ValueError):
-            self.ensure()
-        self.gh.run.assert_not_called()
-
-    def test_existing_prerelease_rejected(self):
-        self.tag = {"sha": SHA}
-        self.existing = {"tag_name": "2.0.0", "draft": False, "prerelease": True}
-        with self.assertRaises(ValueError):
-            self.ensure()
-
-    def test_asset_mismatch_is_not_overwritten(self):
-        self.tag = {"sha": SHA}
-        self.existing = {"tag_name": "2.0.0", "draft": False, "prerelease": False,
-                         "assets": [{"name": self.jar.name}]}
-        self.gh.download.return_value = b"other"
-        with self.assertRaises(ValueError):
-            self.ensure()
-        self.gh.run.assert_not_called()
-
-    def test_missing_asset_recovers_partial_github_failure(self):
-        self.tag = {"sha": SHA}
-        self.existing = {"tag_name": "2.0.0", "draft": False, "prerelease": False, "assets": []}
-        self.ensure()
-        self.assertEqual(self.gh.run.call_args.args[0][:2], ["release", "upload"])
+        text = release.release_notes(Notes(["3.1.1"]), "3.1.1", sha(1), "3.1.0")
+        for needle in ("[26.1.2,26.5)", "docs: update readme", "sha512sum --check sethome-3.1.1.jar.sha512",
+                       "gh attestation verify sethome-3.1.1.jar"):
+            self.assertIn(needle, text)
 
 
-class ModrinthTests(unittest.TestCase):
-    def version(self, prerelease=False):
-        return {"version_number": "2.0.0", "version_type": "beta" if prerelease else "release",
-                "loaders": ["neoforge"], "game_versions": ["26.1.2", "26.2", "26.3"],
-                "files": [{"hashes": {"sha512": release.hashlib.sha512(b"candidate").hexdigest()}}]}
+class WorkflowPolicyTests(unittest.TestCase):
+    workflows = {path.name: path.read_text() for path in (ROOT / ".github/workflows").glob("*.yml")}
 
-    def test_first_upload_needed(self):
-        self.assertFalse(release.already_published([], "2.0.0", b"candidate", False))
+    def test_no_modrinth_publication_anywhere(self):
+        for name, text in self.workflows.items():
+            self.assertNotIn("modrinth", text.lower(), name)
+        self.assertNotIn("modrinth", (ROOT / ".github/scripts/release.py").read_text().lower())
+        self.assertNotIn("publish.yml", self.workflows)
 
-    def test_rerun_skips_successful_upload(self):
-        self.assertTrue(release.already_published([self.version()], "2.0.0", b"candidate", False))
-
-    def test_manual_prerelease_still_beta(self):
-        self.assertTrue(release.already_published([self.version(True)], "2.0.0", b"candidate", True))
-
-    def test_partial_failure_retries_only_missing_upload(self):
-        upload = Mock(side_effect=[RuntimeError("upload failed"), None])
-        versions = []
-        for attempt in range(3):
-            if not release.already_published(versions, "2.0.0", b"candidate", False):
-                if attempt == 0:
-                    with self.assertRaises(RuntimeError):
-                        upload()
-                else:
-                    upload()
-                    versions.append(self.version())
-        self.assertEqual(upload.call_count, 2)
-
-    def test_existing_different_artifact_fails(self):
-        with self.assertRaises(ValueError):
-            release.already_published([self.version()], "2.0.0", b"wrong", False)
-
-    def test_existing_different_metadata_fails(self):
-        version = self.version()
-        version["game_versions"] = ["26.3"]
-        with self.assertRaises(ValueError):
-            release.already_published([version], "2.0.0", b"candidate", False)
-
-
-class WorkflowTests(unittest.TestCase):
-    def test_external_actions_use_immutable_release_pins(self):
-        for name in ["build.yml", "release.yml", "publish.yml"]:
-            text = (ROOT / ".github/workflows" / name).read_text()
-            for action in re.findall(r"uses: ([^\r\n]+)", text):
-                if action.startswith("./"):
-                    continue
-                with self.subTest(workflow=name, action=action):
-                    self.assertRegex(action, r"^[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
-
-    def test_artifact_actions_and_gradle_cache_preserve_transfer_behavior(self):
-        for name in ["build.yml", "release.yml", "publish.yml"]:
-            text = (ROOT / ".github/workflows" / name).read_text()
-            with self.subTest(workflow=name):
-                self.assertEqual(text.count("cache-provider: basic"),
-                                 text.count("uses: gradle/actions/setup-gradle@"))
-                self.assertNotIn("archive: false", text)
-                for line in text.splitlines():
-                    if "uses: actions/upload-artifact@" in line:
-                        self.assertRegex(line, r"@[0-9a-f]{40} # v7\.")
-                    if "uses: actions/download-artifact@" in line:
-                        self.assertRegex(line, r"@[0-9a-f]{40} # v8\.")
-
-    def test_version_locks_exist_only_in_gated_jobs(self):
-        text = (ROOT / ".github/workflows/release.yml").read_text()
-        self.assertNotIn("\nconcurrency:", text)
-        gate, create = text.split("  create-release:", 1)
-        self.assertNotIn("concurrency:", gate)
-        self.assertIn("    needs: [gate, build]", create)
-        self.assertIn("    concurrency:\n"
-                      "      group: sethome-release-${{ needs.gate.outputs.version }}\n"
-                      "      cancel-in-progress: false", create)
-        publish = (ROOT / ".github/workflows/publish.yml").read_text()
-        self.assertNotIn("\nconcurrency:", publish)
-        self.assertIn("    concurrency:\n"
-                      "      group: sethome-modrinth-${{ inputs.version || github.event.release.tag_name }}\n"
-                      "      cancel-in-progress: false", publish)
-
-    def test_manual_source_and_executing_helper_are_separate_checkouts(self):
-        text = (ROOT / ".github/workflows/publish.yml").read_text()
-        self.assertIn("ref: ${{ github.workflow_sha }}\n          path: tools", text)
-        self.assertIn("ref: ${{ inputs.commit || format('refs/tags/{0}', github.event.release.tag_name) }}\n"
-                      "          path: source", text)
-        self.assertIn("    defaults:\n      run:\n        working-directory: source", text)
-        self.assertIn("run: python3 ../tools/.github/scripts/release.py check", text)
-        self.assertIn("run: ./gradlew build", text)
-        self.assertIn("path: source/candidate", text)
-        self.assertIn("files: source/${{ steps.publication.outputs.jar }}", text)
-
-    def test_build_precedes_release_and_reusable_publication(self):
-        text = (ROOT / ".github/workflows/release.yml").read_text()
-        self.assertIn("branches: ['main']", text)
-        self.assertIn("needs: gate", text)
-        self.assertIn("needs: [gate, build]", text)
-        self.assertIn("needs: [gate, create-release]", text)
-        self.assertIn("uses: ./.github/workflows/publish.yml", text)
-        self.assertEqual(text.count("contents: write"), 1)
-        self.assertIn("cancel-in-progress: false", text)
-        self.assertIn("MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}", text)
-
-    def test_snapshots_build_with_the_snapshot_version_and_never_publish_to_modrinth(self):
-        text = (ROOT / ".github/workflows/release.yml").read_text()
+    def test_release_triggers_are_main_dispatch_and_schedule_only(self):
+        text = self.workflows["release.yml"]
+        self.assertIn("branches: [main]", text)
         self.assertIn("workflow_dispatch:", text)
-        for path in ["'src/**'", "'build.gradle'", "'gradle.properties'", "'gradle/**'"]:
-            self.assertIn(f"- {path}", text)
-        self.assertIn("if: needs.gate.outputs.kind != 'none'", text)
-        self.assertIn('./gradlew build "-Pmod_version=$VERSION"', text)
-        publish = text.split("  publish:", 1)[1]
-        self.assertIn("if: needs.gate.outputs.kind == 'stable'", publish)
+        self.assertIn("cron: '17 * * * *'", text)
+        self.assertNotIn("pull_request", text)
+        self.assertNotIn("paths:", text)
 
-    def test_manual_and_automatic_paths_preserve_metadata(self):
-        text = (ROOT / ".github/workflows/publish.yml").read_text()
-        for expected in ["workflow_call:", "types: [published]", "inputs.commit ||",
-                         "if: ${{ !inputs.artifact }}", "if: ${{ inputs.artifact }}",
-                         "actions/download-artifact@", "already_published",
-                         "dedicated-server", "26.1.2", "26.2", "26.3", "java: 25",
-                         "version-type:", "secrets.MODRINTH_TOKEN"]:
-            self.assertIn(expected, text)
-        self.assertNotIn("contents: write", text)
-        self.assertIn("cancel-in-progress: false", text)
+    def test_releases_never_push_commits_so_they_cannot_loop(self):
+        for name, text in self.workflows.items():
+            self.assertNotRegex(text, r"git (push|commit)", name)
 
-    def test_build_failure_blocks_release(self):
-        build = Mock(side_effect=subprocess.CalledProcessError(1, "gradle"))
-        create = Mock()
-        with self.assertRaises(subprocess.CalledProcessError):
-            build()
-            create()
-        create.assert_not_called()
-        text = (ROOT / ".github/workflows/release.yml").read_text()
-        self.assertIn("needs: [gate, build]", text)
-        self.assertNotIn("continue-on-error", text)
+    def test_release_runs_are_serialized_and_never_canceled(self):
+        text = self.workflows["release.yml"]
+        self.assertRegex(text, r"concurrency:\s+group: release\s+cancel-in-progress: false")
+        self.assertIn("max-parallel: 1", text)
 
+    def test_pull_requests_get_no_write_or_secret_access(self):
+        text = self.workflows["build.yml"]
+        self.assertNotIn("secrets", text)
+        self.assertNotIn("write", text)
 
-class CommandTests(unittest.TestCase):
-    def test_legacy_source_without_helper_uses_its_own_properties_and_sha(self):
-        source = ROOT / (".release-test-" + uuid.uuid4().hex)
-        source.mkdir()
-        try:
-            (source / "gradle.properties").write_text("mod_version=2.0.0-RC1\n")
-            (source / "build/libs").mkdir(parents=True)
-            (source / "build/libs/sethome-2.0.0-RC1.jar").write_bytes(b"candidate")
-            self.assertFalse((source / ".github/scripts/release.py").exists())
-            gh = Mock()
-            gh.api.side_effect = [
-                {"sha": SHA},
-                {"tag_name": "2.0.0-RC1", "draft": False, "prerelease": True,
-                 "name": "Legacy", "body": ""}
-            ]
-            response = Mock()
-            response.__enter__ = Mock(return_value=io.StringIO("[]"))
-            response.__exit__ = Mock(return_value=False)
-            with chdir(source), patch.dict(release.os.environ, {
-                    "VERSION": "2.0.0-RC1", "COMMIT": "", "JAR_DIRECTORY": "build/libs",
-                    "GITHUB_REPOSITORY": "owner/repo"
-            }), patch.object(release.subprocess, "check_output", return_value=SHA) as git, \
-                    patch.object(release, "GitHub", return_value=gh), \
-                    patch.object(release, "urlopen", return_value=response), \
-                    patch.object(release, "output") as output:
-                release.main("check")
-                self.assertTrue(all(call.args[0] == ["git", "rev-parse", "HEAD"]
-                                    for call in git.call_args_list))
-            self.assertEqual(output.call_args.kwargs["version_type"], "beta")
-            self.assertEqual(Path(output.call_args.kwargs["jar"]),
-                             Path("build/libs/sethome-2.0.0-RC1.jar"))
-        finally:
-            shutil.rmtree(source)
+    def test_actions_are_pinned_to_commit_shas(self):
+        for name, text in self.workflows.items():
+            for use in re.findall(r"^\s*(?:-\s*)?uses:\s*(\S+)", text, re.MULTILINE):
+                if use.startswith("./"):
+                    continue
+                self.assertRegex(use, r"@[0-9a-f]{40}$", f"{name}: {use}")
 
-    def test_gh_only_not_found_is_recoverable(self):
-        gh = release.GitHub("owner/repo")
-        with patch.object(release.subprocess, "run") as run:
-            run.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 404: Not Found")
-            self.assertIsNone(gh.api("endpoint"))
-            run.return_value = subprocess.CompletedProcess(
-                [], 1, "", "gh: No commit found for SHA: refs/tags/1.0.0 (HTTP 422)")
-            self.assertIsNone(gh.api("endpoint"))
-            run.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 422: Validation Failed")
-            with self.assertRaises(RuntimeError):
-                gh.api("endpoint")
-            run.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 403: Forbidden")
-            with self.assertRaises(RuntimeError):
-                gh.api("endpoint")
+    def test_contents_write_is_limited_to_the_release_chain(self):
+        for name, text in self.workflows.items():
+            expected = 1 if name in ("release.yml", "release-commit.yml") else 0
+            self.assertEqual(text.count("contents: write"), expected, name)
 
-    def test_modrinth_version_request_authenticates_only_with_a_token(self):
-        with patch.dict(release.os.environ, {"MODRINTH_TOKEN": "secret"}):
-            request = release.modrinth_versions_request("owner/repo")
-            self.assertEqual(request.get_header("Authorization"), "secret")
-            self.assertIn("/project/HhUmEUqn/version", request.full_url)
-        with patch.dict(release.os.environ, {}, clear=True):
-            self.assertIsNone(release.modrinth_versions_request("owner/repo").get_header("Authorization"))
-
-    def test_modrinth_versions_treat_only_404_as_no_visible_versions(self):
-        with patch.object(release, "urlopen",
-                          side_effect=HTTPError("url", 404, "Not Found", {}, None)):
-            self.assertEqual(release.modrinth_versions("owner/repo"), [])
-        for code in [401, 500]:
-            with self.subTest(code=code), patch.object(
-                    release, "urlopen", side_effect=HTTPError("url", code, "Error", {}, None)):
-                with self.assertRaises(HTTPError):
-                    release.modrinth_versions("owner/repo")
-        response = Mock()
-        response.__enter__ = Mock(return_value=io.StringIO('[{"version_number": "1"}]'))
-        response.__exit__ = Mock(return_value=False)
-        with patch.object(release, "urlopen", return_value=response):
-            self.assertEqual(release.modrinth_versions("owner/repo"), [{"version_number": "1"}])
-
-    def test_manual_stable_and_prerelease_metadata_and_repeated_publication(self):
-        for prerelease in [False, True]:
-            for repeated in [False, True]:
-                with self.subTest(prerelease=prerelease, repeated=repeated):
-                    version = "2.0.0-RC1" if prerelease else "2.0.0"
-                    gh = Mock()
-                    gh.api.side_effect = [
-                        {"sha": SHA},
-                        {"tag_name": version, "draft": False, "prerelease": prerelease,
-                         "name": "Release name", "body": "Notes\n$(not shell)\nsecond line"}
-                    ]
-                    jar = Mock()
-                    jar.read_bytes.return_value = b"candidate"
-                    versions = []
-                    if repeated:
-                        existing = ModrinthTests().version(prerelease)
-                        existing["version_number"] = version
-                        versions.append(existing)
-                    response = Mock()
-                    response.__enter__ = Mock(return_value=io.StringIO(json.dumps(versions)))
-                    response.__exit__ = Mock(return_value=False)
-                    with patch.dict(release.os.environ, {
-                        "VERSION": version, "COMMIT": "",
-                        "GITHUB_REPOSITORY": "owner/repo"
-                    }), patch.object(release, "git", return_value=SHA), \
-                            patch.object(release.Path, "read_text", return_value=f"mod_version={version}"), \
-                            patch.object(release, "candidate", return_value=jar), \
-                            patch.object(release, "GitHub", return_value=gh), \
-                            patch.object(release, "urlopen", return_value=response), \
-                            patch.object(release, "output") as output:
-                        release.main("check")
-                    values = output.call_args.kwargs
-                    self.assertEqual(values["already_published"], str(repeated).lower())
-                    self.assertEqual(values["version_type"], "beta" if prerelease else "release")
-                    self.assertEqual(values["changelog"], "Notes\n$(not shell)\nsecond line")
-                    gh.run.assert_not_called()
-
-    def test_snapshot_release_command_accepts_the_snapshot_version_only_for_snapshots(self):
-        for kind, ok in [("snapshot", True), ("stable", False)]:
-            with self.subTest(kind=kind), patch.dict(release.os.environ, {
-                "VERSION": "2.0.0-main.7", "COMMIT": SHA, "KIND": kind, "GITHUB_REPOSITORY": "owner/repo"
-            }), patch.object(release, "git", return_value=SHA),                     patch.object(release.Path, "read_text", return_value="mod_version=2.0.0"),                     patch.object(release, "candidate", return_value=Mock()),                     patch.object(release, "GitHub"),                     patch.object(release, "ensure_release") as ensure:
-                if ok:
-                    release.main("release")
-                    self.assertTrue(ensure.call_args.kwargs["prerelease"])
-                else:
-                    with self.assertRaises(ValueError):
-                        release.main("release")
-                    ensure.assert_not_called()
-
-    def test_wrong_checkout_fails_before_release_write(self):
-        with patch.dict(release.os.environ, {"VERSION": "2.0.0", "COMMIT": SHA}), \
-                patch.object(release, "git", return_value=BEFORE), \
-                patch.object(release, "GitHub") as gh:
-            with self.assertRaises(ValueError):
-                release.main("release")
-            gh.assert_not_called()
-
-    def test_missing_candidate_fails_instead_of_glob_fallback(self):
-        with patch.object(release.Path, "is_file", return_value=False):
-            with self.assertRaises(FileNotFoundError):
-                release.candidate("build/libs", "2.0.0")
+    def test_only_the_publish_job_writes_contents(self):
+        text = self.workflows["release-commit.yml"]
+        publish = text[text.index("  publish:"):]
+        self.assertIn("contents: write", publish)
 
 
 if __name__ == "__main__":

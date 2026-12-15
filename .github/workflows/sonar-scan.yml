@@ -1,0 +1,129 @@
+name: Sonar scan
+
+# Reusable: analyzes `sha` with the `sonar-inputs` artifact of `run_id` and waits for the Quality Gate.
+# SonarQube is only reachable inside the tailnet, so the job joins as an ephemeral `tag:ci-sonar` node.
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      run_id:
+        required: true
+        type: string
+      artifact:
+        required: false
+        type: string
+        default: sonar-inputs
+      pr_number:
+        required: false
+        type: string
+        default: ''
+      pr_head_ref:
+        required: false
+        type: string
+        default: ''
+      pr_base_ref:
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: sonar-trusted
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+      SCANNER: 8.5.0.16571
+    steps:
+      # Trusted tooling and properties always come from the default branch checkout.
+      - name: Checkout trusted tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted-tools
+          persist-credentials: false
+
+      - name: Checkout analyzed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src-under-analysis
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Sonar inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          path: ${{ runner.temp }}/sonar-inputs
+
+      # The artifact must belong to the commit being analyzed.
+      - name: Verify artifact provenance and place inputs
+        env:
+          EXPECTED_SHA: ${{ inputs.sha }}
+          EXPECTED_PR: ${{ inputs.pr_number }}
+          INPUTS: ${{ runner.temp }}/sonar-inputs
+        run: |
+          set -euo pipefail
+          # upload-artifact roots a multi-path artifact at the paths' least common ancestor, which is build/,
+          # so the artifact holds reports/, classes/ and sonar-metadata.json with no build/ prefix.
+          test "$(jq -r .sha "$INPUTS/sonar-metadata.json")" = "$EXPECTED_SHA"
+          test "$(jq -r '.pr // ""' "$INPUTS/sonar-metadata.json")" = "$EXPECTED_PR"
+          mkdir -p src-under-analysis/build
+          cp -r "$INPUTS/." src-under-analysis/build/
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_SONAR_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_SONAR_AUDIENCE }}
+          tags: tag:ci-sonar
+          args: --accept-dns=false
+
+      - name: Verify SonarQube is reachable
+        run: curl --fail --silent --show-error --max-time 20 "$SONAR_HOST_URL/api/system/status"
+
+      - name: Cache SonarScanner
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.sonar-scanner-${{ env.SCANNER }}
+          key: sonar-scanner-${{ env.SCANNER }}-${{ runner.os }}-v1
+
+      - name: Install pinned SonarScanner CLI
+        run: |
+          dir="$HOME/.sonar-scanner-$SCANNER"
+          if [ ! -x "$dir/bin/sonar-scanner" ]; then
+            archive="${{ runner.temp }}/sonar-scanner-cli.zip"
+            curl --fail --silent --show-error --location -o "$archive" \
+              "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-$SCANNER-linux-x64.zip"
+            echo "62a200079f5ed38682e59ce5fb507f75b7a3c8dd672cfaf647be15a2406422cd  $archive" | sha256sum -c -
+            rm -rf "$dir"
+            unzip -q "$archive" -d "$HOME"
+            mv "$HOME/sonar-scanner-$SCANNER-linux-x64" "$dir"
+          fi
+
+      - name: Run analysis and wait for the Quality Gate
+        working-directory: src-under-analysis
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_HEAD_REF: ${{ inputs.pr_head_ref }}
+          PR_BASE_REF: ${{ inputs.pr_base_ref }}
+        run: |
+          set -euo pipefail
+          args=("-Dproject.settings=$GITHUB_WORKSPACE/trusted-tools/sonar-project.properties"
+                "-Dsonar.host.url=$SONAR_HOST_URL")
+          if [ -n "$PR_NUMBER" ]; then
+            args+=("-Dsonar.pullrequest.key=$PR_NUMBER" "-Dsonar.pullrequest.branch=$PR_HEAD_REF"
+                   "-Dsonar.pullrequest.base=$PR_BASE_REF")
+          fi
+          "$HOME/.sonar-scanner-$SCANNER/bin/sonar-scanner" "${args[@]}"
