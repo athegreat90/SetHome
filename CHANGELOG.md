@@ -9,6 +9,10 @@ named in parentheses.
 
 ## [Unreleased]
 
+### Changed
+- SonarQube runs on pull requests only. The release workflow no longer has a `sonar` job: `publish` needs just `build`, which
+  saves a second analysis of identical content per release. `main` is no longer analysed after a merge.
+
 ### Fixed
 - `policy-version: 3` moves the release adoption point to the current tip: the workflow token (no `workflows` permission) cannot
   create a release for an older commit whose workflow files differ from the current ones (HTTP 403).

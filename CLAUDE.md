@@ -24,8 +24,8 @@ before 3.0.2 were reconstructed from git history.
 
 - `./gradlew build` — compile, test (JUnit + JaCoCo) and package the mod jar. `.github/workflows/build.yml` runs it for
   pull requests only; `main` is built once per release by `.github/workflows/release.yml`. **Every commit on `main` that changes what ships (`src/`, Gradle files, `gradle.properties`, `gradle/`) gets its own
-  GitHub Release** (`MAJOR.MINOR.PATCH`; `mod_version` if new and higher, else the next patch), after tests and the
-  SonarQube Quality Gate; docs-only and CI-only commits release nothing. All jobs run on hosted runners (no self-hosted
+  GitHub Release** (`MAJOR.MINOR.PATCH`; `mod_version` if new and higher, else the next patch), after tests (SonarQube runs on
+  pull requests only); docs-only and CI-only commits release nothing. All jobs run on hosted runners (no self-hosted
   runner, like AutoPickup). There is no Modrinth publication and no snapshot channel. See `docs/ci/CONTINUOUS_RELEASES.md`
   before touching `release.py` or the workflows, and never delete `.github/release-policy` (it is the adoption marker).
   Do not push or merge without the owner's approval.

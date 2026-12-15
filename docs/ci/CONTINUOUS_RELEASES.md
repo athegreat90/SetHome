@@ -37,8 +37,7 @@ For each commit `release-commit.yml`:
 
 1. `build`: `./gradlew build -Pmod_version=<version>` (tests + JaCoCo), SHA-512 file, embedded-metadata check. The jar
    is built once; everything below uses these exact bytes.
-2. `sonar`: Quality Gate of that commit (see [SONARQUBE.md](SONARQUBE.md)).
-3. `publish` (the only job with `contents: write`): provenance attestation, draft release, upload of the jar and its
+2. `publish` (the only job with `contents: write`): provenance attestation, draft release, upload of the jar and its
    `.sha512`, byte-for-byte download verification, then publish.
 
 ## Failure and recovery
@@ -55,7 +54,7 @@ For each commit `release-commit.yml`:
 ## Real-game QA is manual
 
 CI never launches Minecraft: every job runs on `ubuntu-latest`, as in AutoPickup, and a release depends only on the
-unit tests and the SonarQube Quality Gate. Before merging a gameplay change, run `.qa/scripts/qualify.py` on a machine
+unit tests; SonarQube gates the pull request instead (see [SONARQUBE.md](SONARQUBE.md)). Before merging a gameplay change, run `.qa/scripts/qualify.py` on a machine
 with a desktop (see [AUTONOMOUS_RUNTIME_TESTING](../qa/AUTONOMOUS_RUNTIME_TESTING.md)) and read its report. A
 previous design gated releases on a self-hosted `minecraft-qa` runner; it was removed because no runner existed and
 hosted runners cannot run a game client.

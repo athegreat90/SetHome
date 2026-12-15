@@ -597,3 +597,12 @@ credentials are confirmed only by the green `sonar / analyze` job on the stuck 3
 - Action: deleted the orphan tag `3.2.0` (no release was attached) and bumped `policy-version` to 3 so the first release is the tip.
   If this run still gets 403, the hypothesis is wrong: re-read the headers (`GH_DEBUG=api` is still on in the publish step).
 - Rule: a release can only be created for a commit whose workflows equal the tip's; after changing workflows, bump the policy version.
+
+## Sonar only on pull requests (decision)
+
+- Sonar ran twice: on the PR (`sonar-pull-request.yml`) and as a gate in `release-commit.yml` (same reusable `sonar-scan.yml`,
+  analysing `main` as the long-lived branch). The owner asked to keep only the PR. Removed the release `sonar` job, the Sonar
+  metadata/inputs steps in `build` and `actions: read` from the release job; `publish` needs `[build]`.
+- Consequence recorded on purpose: nothing analyses `main` any more, so SonarQube's main-branch dashboard goes stale and PR
+  new-code is compared with the last main analysis. Mitigations kept: PR status check and the local pre-commit gate.
+  Not done: a branch ruleset requiring `sonar-pull-request`, and a scheduled main analysis.
