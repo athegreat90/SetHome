@@ -3,6 +3,7 @@
 Authoritative state comes from the server (console `data get`, the TOML file, the SQLite database); chat feedback is
 captured as screenshots. Gameplay input goes through mcctl.py (desktop automation of the one `Minecraft*` window).
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -171,7 +172,7 @@ class Client:
 
 
 def sqlite_rows(db_path):
-    with sqlite3.connect(db_path) as db:
+    with contextlib.closing(sqlite3.connect(db_path)) as db:  # `with connect()` alone never closes the file
         return db.execute("SELECT home_name, dimension, x, y, z, yaw, pitch FROM homes ORDER BY home_name").fetchall()
 
 

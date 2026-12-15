@@ -12,6 +12,8 @@ named in parentheses.
 Will ship as 3.1.0.
 
 ### Added
+
+- Two GameTests run by `./gradlew runGameTestServer` (save/delete, name normalization and duplicates).
 - Minecraft 26.4 support (compiled and run against NeoForge `26.4.0.33-beta`, the only 26.4 build published so far).
   The declared Minecraft range is now `[26.1.2,26.5)`.
 - 43 offline unit tests (JUnit 6, real FILE and SQLite backends in temporary directories, the real config spec) and a

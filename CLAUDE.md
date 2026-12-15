@@ -59,7 +59,7 @@ Unit tests live in `src/test/kotlin` (JUnit 6 with the real FILE and SQLite back
 config spec through `ConfigFixture`, and Mockito only to stand in for FancyModLoader's `ModContainer`); the JaCoCo XML
 report is `build/reports/jacoco/test/jacocoTestReport.xml`. HomeCommands and MongoDB are covered by the runtime QA, not
 by unit tests. Release automation has offline Python tests (`python -m unittest discover -s .github\scripts\tests -v`).
-`./gradlew runGameTestServer` is configured but no GameTests exist, so it verifies nothing.
+`./gradlew runGameTestServer` runs two GameTests (`gametest/SetHomeGameTests.kt`: save/delete and name normalization/duplicates through the real command tree with a mock player). They are registered through `RegisterGameTestsEvent` on the mod event bus, which is why `SetHomeMod`'s constructor also takes `IEventBus`; NeoForge only enables them for the `sethome` namespace in that run.
 
 **Gameplay changes must be validated autonomously on a real server and client** (`docs/qa/AUTONOMOUS_RUNTIME_TESTING.md`,
 `.qa/scripts/qualify.py`): a green build or unit tests never replaces it, and the owner is not asked to type commands,
