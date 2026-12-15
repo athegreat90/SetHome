@@ -2,7 +2,7 @@
 
 Status is what was actually executed; `NOT RUN` is never a pass. Scenario code: `.qa/scripts/qualify.py`.
 
-| Scenario | Covers | Automated | Required for release |
+| Scenario | Covers | Automated | Required before merge (manual) |
 | --- | --- | --- | --- |
 | SH-VERSION-SMOKE | `/sethome`, `/home` (exact position + rotation), `/homes`, restart persistence, `/delhome` | yes | yes |
 | SH-NAMES | case-insensitive names, duplicate rejection | yes | yes |

@@ -221,21 +221,21 @@ automated scenarios in [docs/qa](docs/qa/AUTONOMOUS_RUNTIME_TESTING.md) do this 
 
 ### Releases
 
-Every commit that lands on `main` gets its own GitHub Release, named `MAJOR.MINOR.PATCH`, with
-`sethome-<version>.jar`, `sethome-<version>.jar.sha512` and a qualification record. Nothing is published anywhere else.
-[.github/workflows/release.yml](.github/workflows/release.yml) runs on every push to `main`, hourly and on demand; it
-reconciles `main` against the existing tags and releases, so a canceled or replaced run never loses a commit.
+Every commit on `main` that changes what ships (`src/`, `build.gradle`, `settings.gradle`, `gradle.properties`,
+`gradle/`) gets its own GitHub Release, named `MAJOR.MINOR.PATCH`, with `sethome-<version>.jar` and
+`sethome-<version>.jar.sha512`. Documentation-only and CI-only commits release nothing. Nothing is published anywhere
+else. [.github/workflows/release.yml](.github/workflows/release.yml) runs on every push to `main`, hourly and on demand;
+it reconciles `main` against the existing tags and releases, so a canceled or replaced run never loses a commit.
 
 - The version is `mod_version` when that is a new, higher number; otherwise the next patch above every version already
   tagged. Nothing is committed back to `main`.
-- A release is published only after the unit tests, the SonarQube Quality Gate and the runtime qualification of that
-  exact jar pass. Documentation-only commits reuse a previous qualification only when the runtime inputs are
-  byte-identical.
+- A release is published only after the unit tests and the SonarQube Quality Gate of that exact commit pass. All jobs
+  run on GitHub-hosted runners. Real-game QA is a manual check you run before merging
+  (see [docs/qa](docs/qa/AUTONOMOUS_RUNTIME_TESTING.md)); CI does not run a game.
 - Verify a download with `sha512sum --check sethome-<version>.jar.sha512` and
   `gh attestation verify sethome-<version>.jar --repo <owner>/SetHome`.
 
-Details, recovery and the self-hosted runner requirements are in
-[docs/ci/CONTINUOUS_RELEASES.md](docs/ci/CONTINUOUS_RELEASES.md); the SonarQube setup is in
+Details and recovery are in [docs/ci/CONTINUOUS_RELEASES.md](docs/ci/CONTINUOUS_RELEASES.md); the SonarQube setup is in
 [docs/ci/SONARQUBE.md](docs/ci/SONARQUBE.md).
 
 ### Resources and licensing

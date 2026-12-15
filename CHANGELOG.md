@@ -9,21 +9,27 @@ named in parentheses.
 
 ## [Unreleased]
 
-Will ship as 3.1.0.
+## [3.2.0] - 2026-12-15
+
+Minecraft 26.4 support plus new test, quality and release infrastructure. Version 3.1.0 was prepared but never
+published (its release run was waiting for a real-game runner that does not exist), so its content ships here.
 
 ### Added
 
 - Two GameTests run by `./gradlew runGameTestServer` (save/delete, name normalization and duplicates).
 - Minecraft 26.4 support (compiled and run against NeoForge `26.4.0.33-beta`, the only 26.4 build published so far).
   The declared Minecraft range is now `[26.1.2,26.5)`.
-- 43 offline unit tests (JUnit 6, real FILE and SQLite backends in temporary directories, the real config spec) and a
+- 47 offline unit tests (JUnit 6, real FILE and SQLite backends in temporary directories, the real config spec) and a
   JaCoCo XML coverage report for SonarQube. Test dependencies never reach the packaged jar.
 - SonarQube Quality Gate before every commit (`.githooks/pre-commit`, `.qa/scripts/sonar_local.py`) and in CI
   (`sonar-scan.yml`, `sonar-pull-request.yml`).
-- Continuous releases: every commit that lands on `main` gets its own GitHub release (`MAJOR.MINOR.PATCH`, the jar and
-  its `.sha512`, build provenance attestation) after tests, the Quality Gate and a matching runtime qualification
-  record. `release.yml` reconciles `main` against existing tags and releases on every push, hourly and on demand, so a
-  canceled run never loses a commit. See `docs/ci/CONTINUOUS_RELEASES.md`.
+- Continuous releases: every commit on `main` that changes what ships (`src/`, `build.gradle`, `settings.gradle`,
+  `gradle.properties`, `gradle/`) gets its own GitHub release (`MAJOR.MINOR.PATCH`, the jar and its `.sha512`, build
+  provenance attestation) after tests and the SonarQube Quality Gate; documentation-only and CI-only commits release
+  nothing, as in AutoPickup. `release.yml` reconciles `main` against existing tags and releases on every push, hourly
+  and on demand, so a canceled run never loses a commit. See `docs/ci/CONTINUOUS_RELEASES.md`.
+- Autonomous real-game QA (`.qa/`, `docs/qa/`): scenarios for commands, names, limits, teleports, SQLite, MongoDB,
+  migration, permissions and a client without the mod, run by hand with `.qa/scripts/qualify.py` before merging.
 
 ### Changed
 - Kotlin 2.4.21 -> 2.5.0 with KotlinLangForge 2.20.1 -> 2.20.2 (older KotlinLangForge refuses Minecraft 26.4).
@@ -32,11 +38,15 @@ Will ship as 3.1.0.
 - `mod_version` is now the base for automatic versions: an unreleased, higher value is used as is, otherwise the next
   patch is allocated. Pull requests no longer build twice on `main`.
 - Python bytecode is no longer tracked (`e1c85c8`).
+- Releases no longer wait for a self-hosted `minecraft-qa` runner: every CI job runs on `ubuntu-latest`, like AutoPickup.
+  Real-game QA is a manual pre-merge check, so a published jar is proven by tests and Sonar, not by a game run.
+- `mod_version` counts as a release input: bumping it alone releases.
 
 ### Removed
 - Modrinth publishing (`publish.yml`, the Modrinth version check and `MODRINTH_TOKEN` use). GitHub Releases are the
   only distribution channel.
-- Snapshot pre-releases (`<mod_version>-main.<run number>`); every mainline commit now gets a normal release.
+- Snapshot pre-releases (`<mod_version>-main.<run number>`); a code change on `main` now gets a normal release.
+- The runtime qualification record asset and the `runtime-qa` / `reuse-qualification` jobs (never published a release).
 
 ### Fixed
 - Release automation: the gate now accepts `refs/heads/main` (it still required the retired branch `26`, so a version
@@ -132,7 +142,8 @@ First stable release of the Kotlin line, qualified on stable NeoForge 26.3.
 - Initial release for Minecraft 1.21.11 (NeoForge 21.1.226): `/sethome`, `/home`, `/homes` and `/delhome`, with a
   file-based store and a configurable `maxHomesPerPlayer` limit.
 
-[Unreleased]: https://github.com/athegreat90/SetHome/compare/3.0.2...HEAD
+[Unreleased]: https://github.com/athegreat90/SetHome/compare/3.2.0...HEAD
+[3.2.0]: https://github.com/athegreat90/SetHome/compare/3.0.2...3.2.0
 [3.0.2]: https://github.com/athegreat90/SetHome/compare/3.0.1...3.0.2
 [3.0.1]: https://github.com/athegreat90/SetHome/compare/3.0.0-RC1...3.0.1
 [3.0.0-RC1]: https://github.com/athegreat90/SetHome/releases/tag/3.0.0-RC1

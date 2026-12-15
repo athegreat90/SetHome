@@ -1,14 +1,16 @@
 # Continuous releases
 
-Every first-parent commit on `main` that contains [`.github/release-policy`](../../.github/release-policy) gets exactly
-one GitHub Release. Older commits are never released retroactively; the marker file is the adoption point, so do not
+Every first-parent commit on `main` that contains [`.github/release-policy`](../../.github/release-policy) **and changes
+what ships** gets exactly one GitHub Release. What ships is `src/`, `build.gradle`, `settings.gradle`,
+`gradle.properties` (including `mod_version`) and `gradle/`; documentation, CI and QA-tooling commits release nothing and
+consume no version, the same rule AutoPickup uses. Older commits are never released retroactively; the marker file is the adoption point, so do not
 delete it. Nothing is published to Modrinth or any other marketplace.
 
 ## Triggers
 
 `release.yml` runs on every push to `main`, hourly (`17 * * * *`) and on manual dispatch. All three do the same thing:
-`release.py plan` lists the first-parent commits on `main` that carry the marker and have no published release, oldest
-first. Because the plan is derived from tags and releases, not from the event payload, a canceled or replaced run
+`release.py plan` lists the first-parent commits on `main` that carry the marker, have no published release and whose
+runtime inputs differ from the previous released or planned commit, oldest first. Because the plan is derived from tags and releases, not from the event payload, a canceled or replaced run
 (GitHub keeps only one pending run per concurrency group) loses nothing: the next run finds the commit still pending.
 Pull requests and other branches never release; `release.py` itself refuses any ref but `refs/heads/main`.
 
@@ -21,8 +23,8 @@ State is only git tags and GitHub releases. A tag `X.Y.Z` points at the commit i
 3. Otherwise the next patch above the highest reserved version is used.
 
 No bump commits are made, versions never decrease, a tag is never moved, and a version is never reused for another
-commit. Example with `mod_version=3.1.0` on every commit: `3.1.0`, `3.1.1`, `3.1.2`; after a deliberate bump to
-`3.2.0`: `3.2.0`, `3.2.1`. Commits merged through a merge or squash commit count once (first parent), not once per
+commit. Example with `mod_version=3.1.0` on three code commits: `3.1.0`, `3.1.1`, `3.1.2`; after a deliberate bump to
+`3.2.0`: `3.2.0`, `3.2.1`. A docs-only commit in between gets no version. Commits merged through a merge or squash commit count once (first parent), not once per
 feature-branch commit.
 
 ## Pipeline per commit
@@ -34,11 +36,8 @@ For each commit `release-commit.yml`:
 1. `build`: `./gradlew build -Pmod_version=<version>` (tests + JaCoCo), SHA-512 file, embedded-metadata check. The jar
    is built once; everything below uses these exact bytes.
 2. `sonar`: Quality Gate of that commit (see [SONARQUBE.md](SONARQUBE.md)).
-3. `runtime-qa` or `reuse-qualification`: a real-game qualification of this jar on a self-hosted Windows runner, or a
-   verified carry-forward when the runtime inputs (`src/`, `build.gradle`, `settings.gradle`, `gradle.properties`
-   without `mod_version`, `gradle/`) are byte-identical to the last qualified release.
-4. `publish` (the only job with `contents: write`): provenance attestation, draft release, upload of the jar, its
-   `.sha512` and `sethome-<version>.qualification.json`, byte-for-byte download verification, then publish.
+3. `publish` (the only job with `contents: write`): provenance attestation, draft release, upload of the jar and its
+   `.sha512`, byte-for-byte download verification, then publish.
 
 ## Failure and recovery
 
@@ -50,21 +49,14 @@ For each commit `release-commit.yml`:
 | Published release, assets verified | Skipped. A published release whose bytes differ is a conflict and is never touched. |
 | Tag points at another commit | Conflict; nothing is moved or overwritten. |
 | Quality Gate or tests fail | Chain stops before publishing; hourly schedule retries. |
-| Runtime qualification FAIL/BLOCKED or record mismatch | `release.py` exits with `BLOCKED`; nothing is published. |
 
-## Unattended runtime qualification
+## Real-game QA is manual
 
-Fully unattended releases need a self-hosted Windows runner with the labels `self-hosted, windows, minecraft-qa`, JDK 25,
-a graphical desktop session that stays logged in (the client is driven through desktop automation), Python 3 with
-`python -m venv .qa/venv && .qa/venv/Scripts/python.exe -m pip install mss`, and outbound HTTPS to Maven/NeoForge/Mojang.
-The runner executes `.qa/scripts/qualify.py`, which provisions a scratch server under `~/.sethome-qa`, runs the mandatory
-scenarios in `.qa/required-scenarios.txt` and writes the record. **Without such a runner the `runtime-qa` job never
-starts and releases stay unpublished by design** (they are not bypassed). Registering a runner on a personal machine
-exposes that machine to workflow code from this repository; restrict it to `main` and keep the repository private to
-untrusted contributors.
-
-Known gaps in the automated gate (documented, not hidden): SH-MONGODB (no disposable MongoDB provisioned) and
-SH-PERMISSIONS (needs two clients) are not yet in `required-scenarios.txt`; see [TEST_MATRIX](../qa/TEST_MATRIX.md).
+CI never launches Minecraft: every job runs on `ubuntu-latest`, as in AutoPickup, and a release depends only on the
+unit tests and the SonarQube Quality Gate. Before merging a gameplay change, run `.qa/scripts/qualify.py` on a machine
+with a desktop (see [AUTONOMOUS_RUNTIME_TESTING](../qa/AUTONOMOUS_RUNTIME_TESTING.md)) and read its report. A
+previous design gated releases on a self-hosted `minecraft-qa` runner; it was removed because no runner existed and
+hosted runners cannot run a game client.
 
 ## Rollback
 
