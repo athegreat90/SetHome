@@ -485,13 +485,15 @@ class WorkflowPolicyTests(unittest.TestCase):
             expected = 1 if name in ("release.yml", "release-commit.yml") else 0
             self.assertEqual(text.count("contents: write"), expected, name)
 
-    def test_releases_need_no_self_hosted_runner_and_publish_waits_for_build_and_sonar(self):
+    def test_releases_need_no_self_hosted_runner_and_publish_waits_for_build_and_sonar_runs_only_on_pull_requests(self):
         for name, text in self.workflows.items():
             self.assertNotIn("self-hosted", text, name)
             self.assertNotIn("minecraft-qa", text, name)
             self.assertNotIn("qualification", text, name)
         text = self.workflows["release-commit.yml"]
-        self.assertRegex(text[text.index("  publish:"):], r"needs: \[build, sonar\]")
+        self.assertRegex(text[text.index("  publish:"):], r"needs: \[build\]")
+        self.assertNotIn("sonar", text.lower())
+        self.assertIn("./.github/workflows/sonar-scan.yml", self.workflows["sonar-pull-request.yml"])
         self.assertNotIn("runtime-qa", text)
         self.assertFalse((ROOT / ".github/actionlint.yaml").exists())
 

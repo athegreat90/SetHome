@@ -56,7 +56,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     permissions:
       contents: write
-      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/release-commit.yml

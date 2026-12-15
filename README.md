@@ -229,7 +229,7 @@ it reconciles `main` against the existing tags and releases, so a canceled or re
 
 - The version is `mod_version` when that is a new, higher number; otherwise the next patch above every version already
   tagged. Nothing is committed back to `main`.
-- A release is published only after the unit tests and the SonarQube Quality Gate of that exact commit pass. All jobs
+- A release is published only after the unit tests of that exact commit pass (SonarQube gates the pull request, not the release). All jobs
   run on GitHub-hosted runners. Real-game QA is a manual check you run before merging
   (see [docs/qa](docs/qa/AUTONOMOUS_RUNTIME_TESTING.md)); CI does not run a game.
 - Verify a download with `sha512sum --check sethome-<version>.jar.sha512` and

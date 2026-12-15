@@ -17,8 +17,10 @@ a missing token or an unreachable server blocks the commit. A pass is cached per
 - `sonar-pull-request.yml` (`workflow_run`, default-branch code) analyses the pull request in the privileged
   `sonar-trusted` environment, never executing pull-request code with Sonar or Tailscale credentials, and reports a
   commit status. It only runs for pull requests from this repository and not for Dependabot.
-- `release-commit.yml` calls `sonar-scan.yml` for each release candidate with the artifact it built, so the analysed
-  classes and coverage belong to the released commit (the scan job verifies the SHA in `sonar-metadata.json`).
+- Releases do not run Sonar: the pull request check and the local pre-commit gate are the gates. Consequence: `main` is no
+  longer analysed after a merge, so the SonarQube main-branch view stops updating. To restore it, re-add a `sonar` job
+  calling `sonar-scan.yml` to `release-commit.yml` (the build job must upload `sonar-inputs-<version>` with
+  `sonar-metadata.json` `{sha, pr: ""}`) and put it in publish's `needs`.
 - `sonar-scan.yml` joins the tailnet as an ephemeral `tag:ci-sonar` node and verifies the scanner archive checksum.
 
 ## One-time setup the owner must do
