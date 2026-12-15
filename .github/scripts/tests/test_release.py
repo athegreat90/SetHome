@@ -366,6 +366,37 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(len(gh.items), 1)
 
 
+class GitHubApiTests(unittest.TestCase):
+    def test_booleans_are_sent_as_json_literals_and_strings_as_strings(self):
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="{}", stderr="")
+
+        with patch.object(release.subprocess, "run", fake_run):
+            release.GitHub("o/r").api("repos/o/r/releases", "POST",
+                                      {"draft": True, "prerelease": False, "name": "True", "make_latest": "true"})
+        args = calls[0]
+        self.assertIn("-F", args)
+        self.assertIn("draft=true", args)
+        self.assertIn("prerelease=false", args)
+        self.assertIn("name=True", args)
+        self.assertEqual(args[args.index("name=True") - 1], "-f")
+
+
+class UploadTests(unittest.TestCase):
+    def test_assets_are_uploaded_to_the_draft_by_release_id(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"RUNNER_TEMP": tmp}), \
+                patch.object(release.subprocess, "run", lambda args, **kw: calls.append(args)):
+            release.GitHub("o/r").upload({"id": 42, "tag_name": "3.2.0"}, "sethome-3.2.0.jar", b"jar")
+        args = calls[0]
+        self.assertEqual(args[:3], ["gh", "api", "--method"])
+        self.assertIn("https://uploads.github.com/repos/o/r/releases/42/assets?name=sethome-3.2.0.jar", args)
+        self.assertNotIn("release", args[:2])
+
+
 class GuardTests(unittest.TestCase):
     def test_only_main_may_release(self):
         for ref in ("refs/heads/feature/x", "refs/pull/1/merge", "refs/tags/3.1.0", None):

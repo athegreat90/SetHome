@@ -563,3 +563,11 @@ credentials are confirmed only by the green `sonar / analyze` job on the stuck 3
 - Fix: `.github/release-policy` carries `policy-version: 2` and `Repo.mainline` only accepts commits whose marker has it.
   Rule for the future: when the release model changes, bump the policy version in the same change, so history written for
   an older model is not released by the newer workflows.
+
+## Second run failed: `gh api -F` needs `true`/`false`, not Python's `True`/`False`
+
+- `release.py` passed `draft=True` / `prerelease=False` with `-F`; `gh` only types lowercase literals, so GitHub got the
+  string "False" and answered HTTP 422 ("properties/prerelease"). The offline tests used a fake GitHub class and could
+  not see it. Fix: booleans are serialized with `json.dumps`; `GitHubApiTests` pins the exact `gh` arguments.
+- Lesson: the real `GitHub.api` argument building needs its own test; the first live run is where such bugs surface.- Reviewed the rest of `GitHub` while there: assets are now uploaded to the draft by release id via the uploads API,
+  because `gh release upload <tag>` resolves releases by public tag and drafts have none. Not yet proven live.
